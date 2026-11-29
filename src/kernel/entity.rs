@@ -25,6 +25,8 @@ pub const HIGH: u32 = 1 << 30;
 pub const TILE_BASE: u32 = 1 << 28;
 /// Districts are numbered `DISTRICT_BASE + district index`.
 pub const DISTRICT_BASE: u32 = 1 << 29;
+/// Factions are numbered from here (one today: the player's).
+pub const FACTION_BASE: u32 = 3 << 28;
 
 /// A container's number: its place in the store's container table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
