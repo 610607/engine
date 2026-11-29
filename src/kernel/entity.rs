@@ -98,6 +98,60 @@ impl<S> Entity<S> {
     }
 }
 
+/// Who is in one container, as (slot or 0, number), sorted. The first few sit in the struct
+/// itself: most containers hold one or two things (a tile's building, an operative's item), and
+/// the game copies its whole state often, so those must not each cost an allocation.
+#[derive(Clone, Debug, Default)]
+struct Members {
+    few: [(u16, u32); FEW],
+    /// How many of `few` are used; `SPILT` when the members are in `rest` instead.
+    n: u8,
+    rest: Vec<(u16, u32)>,
+}
+
+const FEW: usize = 2;
+const SPILT: u8 = u8::MAX;
+
+impl Members {
+    #[inline]
+    fn as_slice(&self) -> &[(u16, u32)] {
+        if self.n == SPILT {
+            &self.rest
+        } else {
+            &self.few[..self.n as usize]
+        }
+    }
+
+    fn insert(&mut self, key: (u16, u32)) {
+        if self.n != SPILT && (self.n as usize) < FEW {
+            let n = self.n as usize;
+            let at = self.few[..n].partition_point(|x| *x < key);
+            self.few.copy_within(at..n, at + 1);
+            self.few[at] = key;
+            self.n += 1;
+            return;
+        }
+        if self.n != SPILT {
+            self.rest = self.few.to_vec();
+            self.n = SPILT;
+        }
+        let at = self.rest.partition_point(|x| *x < key);
+        self.rest.insert(at, key);
+    }
+
+    fn remove(&mut self, id: u32) {
+        if self.n == SPILT {
+            self.rest.retain(|x| x.1 != id);
+            return;
+        }
+        let n = self.n as usize;
+        if let Some(at) = self.few[..n].iter().position(|x| x.1 == id) {
+            self.few.copy_within(at + 1..n, at);
+            self.n -= 1;
+        }
+    }
+}
+
 /// The entity store: every entity by number, iterated in number order.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(bound(serialize = "S: Serialize", deserialize = "S: Deserialize<'de>"))]
@@ -114,7 +168,7 @@ pub struct Store<S: Clone> {
     containers: Vec<Container>,
     /// Who is in each container, as (slot or 0, number), sorted. Rebuilt from the entities' `at`
     /// on load: where an entity is is stored once, on the entity.
-    inside: Vec<Vec<(u16, u32)>>,
+    inside: Vec<Members>,
 }
 
 /// Numbers are grouped in bands of `1 << BAND_BITS`; `TILE_BASE`, `DISTRICT_BASE` and `HIGH` each
@@ -146,14 +200,16 @@ impl<S: Clone> From<Repr<S>> for Store<S> {
         let mut items = r.items;
         items.sort_by_key(|e| e.id);
         let ids: Vec<u32> = items.iter().map(|e| e.id.0).collect();
-        let mut inside = vec![Vec::new(); r.containers.len()];
+        let mut keys: Vec<(u32, u16, u32)> = Vec::new();
         for e in &items {
             if let Some(at) = e.at {
-                inside[at.container.0 as usize].push((at.slot.unwrap_or(0), e.id.0));
+                keys.push((at.container.0, at.slot.unwrap_or(0), e.id.0));
             }
         }
-        for v in &mut inside {
-            v.sort_unstable();
+        keys.sort_unstable();
+        let mut inside = vec![Members::default(); r.containers.len()];
+        for (c, slot, id) in keys {
+            inside[c as usize].insert((slot, id));
         }
         Store {
             starts: band_starts(&ids),
@@ -197,19 +253,44 @@ impl<S: Clone> Store<S> {
         id
     }
 
-    #[inline]
+    #[inline(always)]
     fn slot(&self, id: EntityId) -> Result<usize, usize> {
         let band = (id.0 >> BAND_BITS) as usize;
         let (lo, hi) = (self.starts[band] as usize, self.starts[band + 1] as usize);
-        // A band numbered densely from its base holds number `base + k` at place `k`.
+        // Numbers in a band are distinct and at least its base, so number `base + k` sits at
+        // place `k` or, when some before it are gone, a little to the left. A band numbered
+        // densely from its base (board tiles, districts) is found here at once.
         let guess = lo + (id.0 & ((1 << BAND_BITS) - 1)) as usize;
         if guess < hi && self.ids[guess] == id.0 {
             return Ok(guess);
         }
-        self.ids[lo..hi]
-            .binary_search(&id.0)
-            .map(|at| lo + at)
-            .map_err(|at| lo + at)
+        self.search(id.0, lo, hi, guess)
+    }
+
+    /// The rest of `slot`: start at the guess and widen leftward.
+    #[inline(never)]
+    fn search(&self, id: u32, lo: usize, hi: usize, guess: usize) -> Result<usize, usize> {
+        if lo == hi {
+            return Err(lo);
+        }
+        let mut right = guess.min(hi - 1);
+        if self.ids[right] < id {
+            return Err(right + 1);
+        }
+        let mut step = 1;
+        let mut left = right;
+        while left > lo {
+            left = left.saturating_sub(step).max(lo);
+            if self.ids[left] <= id {
+                break;
+            }
+            right = left;
+            step *= 2;
+        }
+        self.ids[left..=right]
+            .binary_search(&id)
+            .map(|at| left + at)
+            .map_err(|at| left + at)
     }
 
     /// Where the entities numbered `lo..hi` sit in `items`.
@@ -250,6 +331,7 @@ impl<S: Clone> Store<S> {
         Some(e)
     }
 
+    #[inline]
     pub fn get(&self, id: EntityId) -> Option<&Entity<S>> {
         self.slot(id).ok().map(|at| &self.items[at])
     }
@@ -300,7 +382,7 @@ impl<S: Clone> Store<S> {
             role,
             shape,
         });
-        self.inside.push(Vec::new());
+        self.inside.push(Members::default());
         id
     }
 
@@ -309,15 +391,11 @@ impl<S: Clone> Store<S> {
     }
 
     fn index(&mut self, id: EntityId, p: Place) {
-        let v = &mut self.inside[p.container.0 as usize];
-        let key = (p.slot.unwrap_or(0), id.0);
-        let at = v.partition_point(|x| *x < key);
-        v.insert(at, key);
+        self.inside[p.container.0 as usize].insert((p.slot.unwrap_or(0), id.0));
     }
 
     fn unindex(&mut self, id: EntityId, p: Place) {
-        let v = &mut self.inside[p.container.0 as usize];
-        v.retain(|x| x.1 != id.0);
+        self.inside[p.container.0 as usize].remove(id.0);
     }
 
     /// Put entity `id` at `to`, taking it out of wherever it was. Says nothing about whether it
@@ -352,6 +430,13 @@ impl<S: Clone> Store<S> {
             .map(move |(slot, id)| (slotted.then_some(*slot), EntityId(*id)))
     }
 
+    /// Who sits in slot `k` of container `c` (the first, if the rules above let several share).
+    #[inline]
+    pub fn in_slot(&self, c: ContainerId, k: u16) -> Option<EntityId> {
+        let v = self.inside.get(c.0 as usize)?.as_slice();
+        v.iter().find(|x| x.0 == k).map(|x| EntityId(x.1))
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -384,6 +469,36 @@ mod tests {
         }
         s.remove(EntityId(DISTRICT_BASE));
         assert!(s.get(EntityId(TILE_BASE)).is_none());
+        // Lookups agree with a plain search whatever has been removed.
+        let mut t: Store<i32> = Store::default();
+        let mut live = Vec::new();
+        for k in 0..200u32 {
+            for id in [k * 3 + 1, TILE_BASE + k, HIGH + k] {
+                t.insert(Entity::new(EntityId(id), "x", id as i32));
+                live.push(id);
+            }
+        }
+        for (n, id) in live.clone().into_iter().enumerate() {
+            if n % 7 == 3 || n % 11 == 0 {
+                t.remove(EntityId(id));
+                live.retain(|x| *x != id);
+            }
+        }
+        for probe in (0..700)
+            .chain(TILE_BASE - 2..TILE_BASE + 210)
+            .chain(HIGH - 2..HIGH + 210)
+        {
+            assert_eq!(
+                t.get(EntityId(probe)).map(|e| e.state),
+                live.contains(&probe).then_some(probe as i32),
+                "{probe}"
+            );
+        }
+        t.insert(Entity::new(EntityId(HIGH + 500), "x", 0));
+        t.insert(Entity::new(EntityId(2), "x", 0));
+        let ids: Vec<u32> = t.iter().map(|e| e.id.0).collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]));
+
         let bag = s.open(None, 0, Shape::Bag);
         let line = s.open(Some(EntityId(7)), 1, Shape::Rows(2));
         let slot = |k| Place {
