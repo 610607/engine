@@ -26,7 +26,7 @@ pub const TILE_BASE: u32 = 1 << 28;
 /// Districts are numbered `DISTRICT_BASE + district index`.
 pub const DISTRICT_BASE: u32 = 1 << 29;
 
-/// A container's number (containers come with step C1).
+/// A container's number: its place in the store's container table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct ContainerId(pub u32);
@@ -37,6 +37,29 @@ pub struct Place {
     pub container: ContainerId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<u16>,
+}
+
+/// Whether a container's members have positions.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Shape {
+    /// No positions: members are just in it.
+    Bag,
+    /// This many numbered slots, one member each.
+    Slots(u16),
+    /// A lineup in this many rows: slot = order in the lineup × rows + row. One member per order
+    /// number; members read in slot order are in lineup order.
+    Rows(u16),
+}
+
+/// Something entities can be in: a squad's lineup, the bench, a slot on a tile…
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Container {
+    pub id: ContainerId,
+    /// The entity it hangs on (a squad's lineup hangs on the squad); none for a shared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<EntityId>,
+    pub shape: Shape,
 }
 
 fn is_zero(v: &u8) -> bool {
@@ -85,6 +108,10 @@ pub struct Store<S: Clone> {
     /// its base (board tiles, districts) is then found without searching.
     starts: [u32; BANDS + 1],
     next_high: u32,
+    containers: Vec<Container>,
+    /// Who is in each container, as (slot or 0, number), sorted. Rebuilt from the entities' `at`
+    /// on load: where an entity is is stored once, on the entity.
+    inside: Vec<Vec<(u16, u32)>>,
 }
 
 /// Numbers are grouped in bands of `1 << BAND_BITS`; `TILE_BASE`, `DISTRICT_BASE` and `HIGH` each
@@ -106,6 +133,8 @@ fn band_starts(ids: &[u32]) -> [u32; BANDS + 1] {
 #[derive(Clone, Serialize, Deserialize)]
 struct Repr<S> {
     next_high: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    containers: Vec<Container>,
     items: Vec<Entity<S>>,
 }
 
@@ -114,11 +143,22 @@ impl<S: Clone> From<Repr<S>> for Store<S> {
         let mut items = r.items;
         items.sort_by_key(|e| e.id);
         let ids: Vec<u32> = items.iter().map(|e| e.id.0).collect();
+        let mut inside = vec![Vec::new(); r.containers.len()];
+        for e in &items {
+            if let Some(at) = e.at {
+                inside[at.container.0 as usize].push((at.slot.unwrap_or(0), e.id.0));
+            }
+        }
+        for v in &mut inside {
+            v.sort_unstable();
+        }
         Store {
             starts: band_starts(&ids),
             ids,
             items,
             next_high: r.next_high,
+            containers: r.containers,
+            inside,
         }
     }
 }
@@ -127,6 +167,7 @@ impl<S: Clone> From<Store<S>> for Repr<S> {
     fn from(s: Store<S>) -> Self {
         Repr {
             next_high: s.next_high,
+            containers: s.containers,
             items: s.items,
         }
     }
@@ -139,6 +180,8 @@ impl<S: Clone> Default for Store<S> {
             items: Vec::new(),
             starts: [0; BANDS + 1],
             next_high: HIGH,
+            containers: Vec::new(),
+            inside: Vec::new(),
         }
     }
 }
@@ -182,6 +225,9 @@ impl<S: Clone> Store<S> {
                 for s in &mut self.starts[(e.id.0 >> BAND_BITS) as usize + 1..] {
                     *s += 1;
                 }
+                if let Some(p) = e.at {
+                    self.index(e.id, p);
+                }
                 self.ids.insert(at, e.id.0);
                 self.items.insert(at, e);
             }
@@ -194,7 +240,11 @@ impl<S: Clone> Store<S> {
             *s -= 1;
         }
         self.ids.remove(at);
-        Some(self.items.remove(at))
+        let e = self.items.remove(at);
+        if let Some(p) = e.at {
+            self.unindex(e.id, p);
+        }
+        Some(e)
     }
 
     pub fn get(&self, id: EntityId) -> Option<&Entity<S>> {
@@ -236,6 +286,64 @@ impl<S: Clone> Store<S> {
         self.items[span].iter_mut()
     }
 
+    // ---- containers ----
+
+    /// Open a new container; its number is its place in the table.
+    pub fn open(&mut self, owner: Option<EntityId>, shape: Shape) -> ContainerId {
+        let id = ContainerId(self.containers.len() as u32);
+        self.containers.push(Container { id, owner, shape });
+        self.inside.push(Vec::new());
+        id
+    }
+
+    pub fn container(&self, id: ContainerId) -> Option<&Container> {
+        self.containers.get(id.0 as usize)
+    }
+
+    fn index(&mut self, id: EntityId, p: Place) {
+        let v = &mut self.inside[p.container.0 as usize];
+        let key = (p.slot.unwrap_or(0), id.0);
+        let at = v.partition_point(|x| *x < key);
+        v.insert(at, key);
+    }
+
+    fn unindex(&mut self, id: EntityId, p: Place) {
+        let v = &mut self.inside[p.container.0 as usize];
+        v.retain(|x| x.1 != id.0);
+    }
+
+    /// Put entity `id` at `to`, taking it out of wherever it was. Says nothing about whether it
+    /// belongs there or the slot is free: the rules above the store check that first.
+    pub fn place(&mut self, id: EntityId, to: Place) {
+        self.take(id);
+        self.index(id, to);
+        if let Some(e) = self.get_mut(id) {
+            e.at = Some(to);
+        }
+    }
+
+    /// Take entity `id` out of the container it is in; it is then nowhere.
+    pub fn take(&mut self, id: EntityId) {
+        let Some(e) = self.get_mut(id) else { return };
+        if let Some(p) = e.at.take() {
+            self.unindex(id, p);
+        }
+    }
+
+    /// Who is in container `c`, with their slots, in slot order (then number order).
+    pub fn within(
+        &self,
+        c: ContainerId,
+    ) -> impl DoubleEndedIterator<Item = (Option<u16>, EntityId)> + ExactSizeIterator + '_ {
+        let slotted = !matches!(self.container(c).map(|x| x.shape), Some(Shape::Bag) | None);
+        self.inside
+            .get(c.0 as usize)
+            .map(|v| v.as_slice())
+            .unwrap_or(&[])
+            .iter()
+            .map(move |(slot, id)| (slotted.then_some(*slot), EntityId(*id)))
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -268,6 +376,25 @@ mod tests {
         }
         s.remove(EntityId(DISTRICT_BASE));
         assert!(s.get(EntityId(TILE_BASE)).is_none());
+        let bag = s.open(None, Shape::Bag);
+        let line = s.open(Some(EntityId(7)), Shape::Rows(2));
+        let slot = |k| Place {
+            container: line,
+            slot: Some(k),
+        };
+        s.place(EntityId(7), slot(3));
+        s.place(EntityId(3), slot(0));
+        let order = |s: &Store<i32>, c| s.within(c).map(|(_, e)| e.0).collect::<Vec<_>>();
+        assert_eq!(order(&s, line), vec![3, 7]);
+        s.place(
+            EntityId(3),
+            Place {
+                container: bag,
+                slot: None,
+            },
+        );
+        assert_eq!(order(&s, line), vec![7]);
+        assert_eq!(order(&s, bag), vec![3]);
         let h = s.alloc_high();
         assert_eq!(h, EntityId(HIGH));
         assert_eq!(s.alloc_high(), EntityId(HIGH + 1));
@@ -276,6 +403,8 @@ mod tests {
         let json = serde_json::to_string(&s).unwrap();
         let back: Store<i32> = serde_json::from_str(&json).unwrap();
         assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        assert_eq!(order(&back, line), vec![7]);
+        assert_eq!(order(&back, bag), vec![3]);
         assert_eq!(back.alloc_high_peek(), HIGH + 2);
     }
 
