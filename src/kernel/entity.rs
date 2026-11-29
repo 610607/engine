@@ -59,6 +59,9 @@ pub struct Container {
     /// The entity it hangs on (a squad's lineup hangs on the squad); none for a shared one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<EntityId>,
+    /// What it is for, as a number the rules above the store give meaning to (a lineup, an
+    /// equipment slot, the stash…): what may go in is decided by this.
+    pub role: u16,
     pub shape: Shape,
 }
 
@@ -289,9 +292,14 @@ impl<S: Clone> Store<S> {
     // ---- containers ----
 
     /// Open a new container; its number is its place in the table.
-    pub fn open(&mut self, owner: Option<EntityId>, shape: Shape) -> ContainerId {
+    pub fn open(&mut self, owner: Option<EntityId>, role: u16, shape: Shape) -> ContainerId {
         let id = ContainerId(self.containers.len() as u32);
-        self.containers.push(Container { id, owner, shape });
+        self.containers.push(Container {
+            id,
+            owner,
+            role,
+            shape,
+        });
         self.inside.push(Vec::new());
         id
     }
@@ -376,8 +384,8 @@ mod tests {
         }
         s.remove(EntityId(DISTRICT_BASE));
         assert!(s.get(EntityId(TILE_BASE)).is_none());
-        let bag = s.open(None, Shape::Bag);
-        let line = s.open(Some(EntityId(7)), Shape::Rows(2));
+        let bag = s.open(None, 0, Shape::Bag);
+        let line = s.open(Some(EntityId(7)), 1, Shape::Rows(2));
         let slot = |k| Place {
             container: line,
             slot: Some(k),
