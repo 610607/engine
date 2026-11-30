@@ -1,79 +1,113 @@
-//! Board geometry: a fixed 15x15 square grid, HQ in the centre, 4-neighbour adjacency.
+//! Board geometry: a rectangular grid of square tiles, 4-neighbour adjacency. The grid does not
+//! know its own size or where anything sits on it; the size is game data (`data::board`).
 
-pub const SIZE: i32 = 15;
-pub const TILES: usize = (SIZE * SIZE) as usize;
-pub const CENTER: i32 = SIZE / 2;
-pub const HQ: u16 = (CENTER * SIZE + CENTER) as u16;
-pub const MAX_RING: i32 = CENTER;
+use serde::{Deserialize, Serialize};
 
-#[inline]
-pub fn xy(i: u16) -> (i32, i32) {
-    let i = i as i32;
-    (i % SIZE, i / SIZE)
+/// A `w`×`h` grid, tiles numbered row by row from the top-left (`y * w + x`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grid {
+    pub w: i32,
+    pub h: i32,
 }
 
-#[inline]
-pub fn idx(x: i32, y: i32) -> Option<u16> {
-    if (0..SIZE).contains(&x) && (0..SIZE).contains(&y) {
-        Some((y * SIZE + x) as u16)
-    } else {
-        None
+impl Grid {
+    /// How many tiles.
+    #[inline]
+    pub fn tiles(self) -> usize {
+        (self.w * self.h) as usize
     }
-}
 
-/// Distance from HQ in rings (Chebyshev). 0 = HQ, 7 = map edge.
-#[inline]
-pub fn ring(i: u16) -> i32 {
-    let (x, y) = xy(i);
-    (x - CENTER).abs().max((y - CENTER).abs())
-}
+    /// Every tile index, in order.
+    #[inline]
+    pub fn all(self) -> std::ops::Range<u16> {
+        0..self.tiles() as u16
+    }
 
-pub fn neighbors(i: u16) -> impl Iterator<Item = u16> {
-    let (x, y) = xy(i);
-    [(0, -1), (1, 0), (0, 1), (-1, 0)]
-        .into_iter()
-        .filter_map(move |(dx, dy)| idx(x + dx, y + dy))
-}
+    #[inline]
+    pub fn xy(self, i: u16) -> (i32, i32) {
+        let i = i as i32;
+        (i % self.w, i / self.w)
+    }
 
-pub fn adjacent(a: u16, b: u16) -> bool {
-    let (ax, ay) = xy(a);
-    let (bx, by) = xy(b);
-    (ax - bx).abs() + (ay - by).abs() == 1
-}
+    #[inline]
+    pub fn idx(self, x: i32, y: i32) -> Option<u16> {
+        if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
+            Some((y * self.w + x) as u16)
+        } else {
+            None
+        }
+    }
 
-pub fn manhattan(a: u16, b: u16) -> i32 {
-    let (ax, ay) = xy(a);
-    let (bx, by) = xy(b);
-    (ax - bx).abs() + (ay - by).abs()
-}
+    /// Chebyshev distance from `center`, in rings: 0 at `center`.
+    #[inline]
+    pub fn ring(self, center: u16, i: u16) -> i32 {
+        let (cx, cy) = self.xy(center);
+        let (x, y) = self.xy(i);
+        (x - cx).abs().max((y - cy).abs())
+    }
 
-/// Short human label like "E3" (column letter + row number), used in logs and UI.
-pub fn label(i: u16) -> String {
-    let (x, y) = xy(i);
-    let col = (b'A' + x as u8) as char;
-    format!("{}{}", col, y + 1)
+    /// The largest ring any tile is at, seen from `center`.
+    pub fn max_ring(self, center: u16) -> i32 {
+        let (cx, cy) = self.xy(center);
+        cx.max(self.w - 1 - cx).max(cy).max(self.h - 1 - cy)
+    }
+
+    pub fn neighbors(self, i: u16) -> impl Iterator<Item = u16> {
+        let (x, y) = self.xy(i);
+        [(0, -1), (1, 0), (0, 1), (-1, 0)]
+            .into_iter()
+            .filter_map(move |(dx, dy)| self.idx(x + dx, y + dy))
+    }
+
+    pub fn adjacent(self, a: u16, b: u16) -> bool {
+        self.manhattan(a, b) == 1
+    }
+
+    pub fn manhattan(self, a: u16, b: u16) -> i32 {
+        let (ax, ay) = self.xy(a);
+        let (bx, by) = self.xy(b);
+        (ax - bx).abs() + (ay - by).abs()
+    }
+
+    /// Short human label like "E3" (column letter + row number), used in logs and UI.
+    pub fn label(self, i: u16) -> String {
+        let (x, y) = self.xy(i);
+        let col = (b'A' + x as u8) as char;
+        format!("{}{}", col, y + 1)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const G: Grid = Grid { w: 5, h: 3 };
+
     #[test]
-    fn hq_is_centre() {
-        assert_eq!(xy(HQ), (7, 7));
-        assert_eq!(ring(HQ), 0);
-        assert_eq!(ring(0), 7);
+    fn index_round_trip() {
+        for i in G.all() {
+            let (x, y) = G.xy(i);
+            assert_eq!(G.idx(x, y), Some(i));
+        }
+        assert_eq!(G.idx(5, 0), None);
+        assert_eq!(G.idx(0, 3), None);
     }
 
     #[test]
-    fn corner_has_two_neighbors() {
-        assert_eq!(neighbors(0).count(), 2);
-        assert_eq!(neighbors(HQ).count(), 4);
+    fn rings_and_neighbours() {
+        let c = G.idx(2, 1).unwrap();
+        assert_eq!(G.ring(c, c), 0);
+        assert_eq!(G.ring(c, 0), 2);
+        assert_eq!(G.max_ring(c), 2);
+        assert_eq!(G.neighbors(0).count(), 2);
+        assert_eq!(G.neighbors(c).count(), 4);
+        assert!(G.adjacent(c, c + 1));
+        assert!(!G.adjacent(c, c + G.w as u16 + 1));
     }
 
     #[test]
     fn labels() {
-        assert_eq!(label(0), "A1");
-        assert_eq!(label(HQ), "H8");
+        assert_eq!(G.label(0), "A1");
+        assert_eq!(G.label(G.idx(4, 2).unwrap()), "E3");
     }
 }
