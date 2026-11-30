@@ -1,0 +1,682 @@
+//! 小游戏：一块菜地（docs/design-v2-decouple.md“R8 记录”，“验收：一个很小的第二个游戏”）。
+//!
+//! 和本游戏的玩法完全不同：没有战斗、路线、来潮，只有三种资源（种子、麦子、钱）、一块三格的菜地、
+//! 一间农舍。农舍每隔半分钟看一眼：有种子、地没种满就种一棵；有熟的就收（收成随机）；每隔两分钟
+//! 麦子够四捆就卖掉。苗每隔一分钟长一岁，两岁算熟。累计收满三回以后，每收一回退一颗种子；每卖
+//! 一回进五块钱。
+//!
+//! 它**只用**本地化层、引擎层、数据层的通用部分（`data::grammar`）和规则层（`rules`），不碰
+//! 游戏层（`mech`）、客户端和本游戏的内容文件（`tests/layers.rs` 的
+//! `minigame_uses_only_the_reusable_layers` 拦）。自己的内容是下面的 [`CONTENT`]；自己登记的
+//! 量（[`Qty`]）、事件（[`Happened`]）、动词（[`Step`] 和 [`SPECS`]）、时机（[`When`]）。
+//!
+//! 用到的部件：时钟（`kernel::clock`，[`Timeline`] 实现）、存档信封（`kernel::save`，往返）、
+//! 随机（`kernel::rng`，收成）、实体表和容器（`kernel::entity`，菜地是三个槽、院子是一袋；能不能
+//! 放走 `rules::place`）、事件总线（`rules::bus`：订阅表、按顺序分发、事件计数）、条件式
+//! （`data::grammar::cond` + `rules::cond`）、量、动词（`rules::verb`）、定时句式
+//! （`rules::timed`）。本地化层只在存档读不了时给报错的文字（`kernel::save` 用它）。
+
+use idle_engine::data::grammar::{
+    Condition, Counted, Event, Hears, Kind, Reading, Verb, VerbSpec, Vocab,
+};
+use idle_engine::kernel::clock::{self, Timeline};
+use idle_engine::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
+use idle_engine::kernel::rng::Rng;
+use idle_engine::kernel::save::{self, Saved};
+use idle_engine::rules::bus::{self, Counts, Hall, Subs};
+use idle_engine::rules::cond::{self, World};
+use idle_engine::rules::{place, timed, verb};
+use serde::{Deserialize, Serialize};
+use std::sync::OnceLock;
+
+// ---------------------------------------------------------------------------
+// 词汇：这个小游戏登记的量、事件、动词
+
+/// 这个小游戏的词汇。
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Farm;
+
+/// 量。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Qty {
+    /// 一种资源的存量（`id`）。
+    Res,
+    /// 地里长着几棵。
+    Growing,
+    /// 地里熟了几棵。
+    Ripe,
+}
+
+/// 事件种类。
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Happened {
+    /// 时钟走到这一刻（数：这一刻）。“每隔多久”听它。
+    Clock,
+    Planted,
+    Harvested,
+    Sold,
+}
+
+impl Kind for Happened {
+    const ALL: &'static [Happened] = &[
+        Happened::Clock,
+        Happened::Planted,
+        Happened::Harvested,
+        Happened::Sold,
+    ];
+    type Slots = [u16; 6];
+    const SLOTS: [u16; 6] = [0; 6];
+    fn index(self) -> usize {
+        self as usize
+    }
+}
+
+impl Vocab for Farm {
+    type Qty = Qty;
+    type Kind = Happened;
+    type Whom = ();
+    type Tag = ();
+    type Filter = ();
+    type Scope = ();
+    const STACKS: Option<Qty> = None;
+
+    fn read_problems(r: &Reading<Farm>, _: (), errs: &mut Vec<String>) {
+        if (r.q == Qty::Res) != r.id.is_some() {
+            errs.push(format!("{:?}: `id` goes with res and only with it", r.q));
+        }
+        if r.of.is_some() || r.tag.is_some() || r.tile.is_some() {
+            errs.push(format!("{:?}: takes no of, tag or tile", r.q));
+        }
+    }
+
+    fn count_problems(c: &Counted<Farm>, _: (), errs: &mut Vec<String>) {
+        if c.event == Happened::Clock {
+            errs.push("the clock is not counted".into());
+        }
+    }
+
+    fn filter_problems(_: &(), _: (), errs: &mut Vec<String>) {
+        errs.push("nothing is at hand on a farm".into());
+    }
+
+    fn filter_tag(_: &()) -> Option<()> {
+        None
+    }
+}
+
+/// 一步。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
+enum Step {
+    /// 给一种资源加 `n`。
+    Add { res: String, n: i64 },
+    /// 种一棵（花一颗种子，找第一个空槽）。
+    Plant {},
+    /// 自己长一岁。
+    Grow {},
+    /// 把熟了的都收了（每棵的收成随机）。
+    Harvest {},
+    /// 卖 `n` 捆麦子。
+    Sell { n: i64 },
+}
+
+/// 动词登记表：下标就是 `Step::verb`。
+const SPECS: [VerbSpec; 5] = [
+    VerbSpec::general("add", true),
+    VerbSpec::own("plant"),
+    VerbSpec::own("grow"),
+    VerbSpec::own("harvest"),
+    VerbSpec::own("sell"),
+];
+
+impl Verb for Step {
+    const SPECS: &'static [VerbSpec] = &SPECS;
+    fn verb(&self) -> usize {
+        match self {
+            Step::Add { .. } => 0,
+            Step::Plant {} => 1,
+            Step::Grow {} => 2,
+            Step::Harvest {} => 3,
+            Step::Sell { .. } => 4,
+        }
+    }
+}
+
+/// 时机：每隔多久（听时钟），或者某种事件。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+enum When {
+    Every { every: i64 },
+    On(Happened),
+}
+
+impl When {
+    fn hears(self) -> Hears<Happened> {
+        match self {
+            When::Every { .. } => Hears::Event(Happened::Clock),
+            When::On(k) => Hears::Event(k),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 内容
+
+/// 一条规则：什么时候、条件、做什么。
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rule {
+    when: When,
+    #[serde(rename = "if", default = "always")]
+    cond: Condition<Farm>,
+    #[serde(rename = "do")]
+    then: Vec<Step>,
+}
+
+fn always() -> Condition<Farm> {
+    Condition::Always
+}
+
+/// 一种东西：能不能种进地里（接口块），带着哪些规则。
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Def {
+    id: String,
+    #[serde(default)]
+    plantable: bool,
+    rules: Vec<Rule>,
+    #[serde(skip)]
+    subs: Subs<Happened>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Content {
+    resources: Vec<String>,
+    start: Vec<i64>,
+    plots: u16,
+    ripe_age: u32,
+    harvest: (i32, i32),
+    defs: Vec<Def>,
+    #[serde(skip)]
+    counted: Vec<bool>,
+}
+
+const CONTENT: &str = r#"{
+  "resources": ["seed", "wheat", "coin"],
+  "start": [3, 0, 0],
+  "plots": 3,
+  "ripe_age": 2,
+  "harvest": [1, 3],
+  "defs": [
+    {"id": "farmhouse", "rules": [
+      {"when": {"every": 30},
+       "if": {"all": [{"read": "res", "id": "seed", "at_least": 1}, {"read": "growing", "below": 3}]},
+       "do": [{"verb": "plant"}]},
+      {"when": {"every": 30}, "if": {"read": "ripe", "at_least": 1}, "do": [{"verb": "harvest"}]},
+      {"when": {"every": 120}, "if": {"read": "res", "id": "wheat", "at_least": 4},
+       "do": [{"verb": "sell", "n": 4}]},
+      {"when": "harvested", "if": {"count": "harvested", "at_least": 3},
+       "do": [{"verb": "add", "res": "seed", "n": 1}]},
+      {"when": "sold", "do": [{"verb": "add", "res": "coin", "n": 5}]}
+    ]},
+    {"id": "sprout", "plantable": true, "rules": [
+      {"when": {"every": 60}, "do": [{"verb": "grow"}]}
+    ]}
+  ]
+}"#;
+
+fn parse(text: &str) -> Result<Content, String> {
+    let mut c: Content = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut errs = Vec::new();
+    c.counted = vec![false; Happened::ALL.len()];
+    for d in &mut c.defs {
+        d.subs = Subs::build(d.rules.iter().map(|r| r.when.hears()));
+        for r in &d.rules {
+            errs.extend(r.cond.problems(()));
+            for k in r.cond.counts() {
+                c.counted[k.index()] = true;
+            }
+            for s in &r.then {
+                if let Step::Add { res, .. } = s {
+                    if !c.resources.contains(res) {
+                        errs.push(format!("no resource {res}"));
+                    }
+                }
+            }
+        }
+    }
+    if errs.is_empty() {
+        Ok(c)
+    } else {
+        Err(errs.join("; "))
+    }
+}
+
+fn content() -> &'static Content {
+    static C: OnceLock<Content> = OnceLock::new();
+    C.get_or_init(|| parse(CONTENT).expect("the farm's content"))
+}
+
+fn def(id: &str) -> usize {
+    content().defs.iter().position(|d| d.id == id).unwrap()
+}
+
+fn res(id: &str) -> usize {
+    content().resources.iter().position(|r| r == id).unwrap()
+}
+
+// ---------------------------------------------------------------------------
+// 局面
+
+/// 一个东西的状态：苗的岁数（农舍不用）。
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct Crop {
+    age: u32,
+}
+
+/// 容器的用途。
+const FIELD: u16 = 1;
+const YARD: u16 = 2;
+
+#[derive(Clone, Serialize, Deserialize)]
+struct FarmState {
+    time: i64,
+    revision: u64,
+    rng: Rng,
+    stock: Vec<i64>,
+    done: Counts<Happened>,
+    things: Store<Crop>,
+    next_id: u32,
+    field: ContainerId,
+    yard: ContainerId,
+}
+
+impl Saved for FarmState {
+    const VERSION: u32 = 1;
+    fn revision(&self) -> u64 {
+        self.revision
+    }
+    fn device(&self) -> &str {
+        "test"
+    }
+    fn saved_at(&self) -> i64 {
+        self.time
+    }
+}
+
+/// 能不能放：地里只收能种的，院子只收不能种的；位置空不空由规则层看。
+fn takes(_: &Store<Crop>, e: &Entity<Crop>, c: &Container) -> bool {
+    let plantable = content()
+        .defs
+        .iter()
+        .find(|d| d.id == e.def)
+        .is_some_and(|d| d.plantable);
+    match c.role {
+        FIELD => plantable,
+        YARD => !plantable,
+        _ => false,
+    }
+}
+
+fn fits(s: &Store<Crop>, id: EntityId, to: Place) -> bool {
+    place::fits(s, id, to, takes)
+}
+
+impl FarmState {
+    fn new(seed: u64) -> FarmState {
+        let mut things = Store::default();
+        let field = things.open(None, FIELD, Shape::Slots(content().plots));
+        let yard = things.open(None, YARD, Shape::Bag);
+        let mut s = FarmState {
+            time: 0,
+            revision: 0,
+            rng: Rng::new(seed),
+            stock: content().start.clone(),
+            done: Counts::new(),
+            things,
+            next_id: 1,
+            field,
+            yard,
+        };
+        let house = s.spawn("farmhouse");
+        let to = Place {
+            container: yard,
+            slot: None,
+        };
+        assert!(place::place(&mut s.things, house, to, fits));
+        s
+    }
+
+    fn spawn(&mut self, def: &str) -> EntityId {
+        let id = EntityId(self.next_id);
+        self.next_id += 1;
+        self.things.insert(Entity::new(id, def, Crop::default()));
+        id
+    }
+
+    fn crops(&self) -> impl Iterator<Item = &Entity<Crop>> + '_ {
+        self.things
+            .within(self.field)
+            .filter_map(|(_, id)| self.things.get(id))
+    }
+
+    /// 地上放着的定义（规则层按定义找“每隔多久”）。
+    fn placed_defs(&self) -> Vec<&'static str> {
+        let ids: Vec<String> = content().defs.iter().map(|d| d.id.clone()).collect();
+        timed::placed(&self.things, &ids)
+            .map(|id| content().defs[def(id)].id.as_str())
+            .collect()
+    }
+
+    /// 这一刻在场的听众：放着的东西，按编号。
+    fn crowd(&self) -> Crowd {
+        Crowd {
+            who: self
+                .things
+                .iter()
+                .filter(|e| e.at.is_some())
+                .map(|e| (e.id, def(&e.def)))
+                .collect(),
+        }
+    }
+
+    /// 发一个事件：记次数（有条件数它的话），在场的按顺序听，条件这一刻一起看，再逐条做。
+    fn emit(&mut self, ev: Event<Farm, EntityId>) {
+        let k = ev.kind;
+        bus::count(&mut self.done, content().counted[k.index()], k);
+        let crowd = self.crowd();
+        let due: Vec<(EntityId, &'static Rule)> = bus::heard(
+            &crowd,
+            k,
+            None,
+            |_| true,
+            |_, r: &'static Rule| {
+                let on_time = match r.when {
+                    When::Every { every } => timed::due(every, ev.n),
+                    When::On(_) => true,
+                };
+                on_time && cond::holds(&*self, &r.cond)
+            },
+        )
+        .map(|(u, r)| (crowd.who[u].0, r))
+        .collect();
+        for (holder, r) in due {
+            self.perform(holder, &r.then);
+        }
+    }
+
+    fn perform(&mut self, holder: EntityId, steps: &[Step]) {
+        verb::perform(steps, &RUN, |run: Run, o| run(self, holder, o));
+    }
+}
+
+/// 一刻里的听众。
+struct Crowd {
+    who: Vec<(EntityId, usize)>,
+}
+
+impl Hall<'static, Happened> for Crowd {
+    type Rule = Rule;
+    fn size(&self) -> usize {
+        self.who.len()
+    }
+    fn subs(&self, u: usize) -> &Subs<Happened> {
+        &content().defs[self.who[u].1].subs
+    }
+    fn rules(&self, u: usize) -> &'static [Rule] {
+        &content().defs[self.who[u].1].rules
+    }
+}
+
+impl World<Farm> for FarmState {
+    fn read(&self, r: &Reading<Farm>) -> Option<i32> {
+        let ripe = content().ripe_age;
+        Some(match r.q {
+            Qty::Res => self.stock[res(r.id.as_deref()?)] as i32,
+            Qty::Growing => self.crops().count() as i32,
+            Qty::Ripe => self.crops().filter(|c| c.state.age >= ripe).count() as i32,
+        })
+    }
+
+    fn counts(&self) -> &Counts<Happened> {
+        &self.done
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 动词的执行
+
+type Run = fn(&mut FarmState, EntityId, &Step);
+
+/// 执行表，下标和 [`SPECS`] 一样。
+const RUN: [Option<Run>; 5] = [
+    Some(add),
+    Some(plant),
+    Some(grow),
+    Some(harvest),
+    Some(sell),
+];
+
+fn add(s: &mut FarmState, _: EntityId, o: &Step) {
+    if let Step::Add { res: r, n } = o {
+        s.stock[res(r)] += n;
+    }
+}
+
+fn plant(s: &mut FarmState, _: EntityId, _: &Step) {
+    let seed = res("seed");
+    if s.stock[seed] < 1 {
+        return;
+    }
+    let sprout = s.spawn("sprout");
+    let free = (0..content().plots).map(|k| Place {
+        container: s.field,
+        slot: Some(k),
+    });
+    let mut planted = false;
+    for to in free {
+        if place::place(&mut s.things, sprout, to, fits) {
+            planted = true;
+            break;
+        }
+    }
+    if !planted {
+        s.things.remove(sprout);
+        return;
+    }
+    s.stock[seed] -= 1;
+    s.emit(Event::new(Happened::Planted).on(sprout));
+}
+
+fn grow(s: &mut FarmState, holder: EntityId, _: &Step) {
+    if let Some(e) = s.things.get_mut(holder) {
+        e.state.age += 1;
+    }
+}
+
+fn harvest(s: &mut FarmState, _: EntityId, _: &Step) {
+    let ripe: Vec<EntityId> = s
+        .crops()
+        .filter(|c| c.state.age >= content().ripe_age)
+        .map(|c| c.id)
+        .collect();
+    let (lo, hi) = content().harvest;
+    for id in ripe {
+        s.things.remove(id);
+        let got = s.rng.range(lo, hi) as i64;
+        s.stock[res("wheat")] += got;
+        s.emit(Event::new(Happened::Harvested).on(id).n(got));
+    }
+}
+
+fn sell(s: &mut FarmState, holder: EntityId, o: &Step) {
+    if let Step::Sell { n } = o {
+        let wheat = res("wheat");
+        if s.stock[wheat] >= *n {
+            s.stock[wheat] -= n;
+            s.emit(Event::new(Happened::Sold).by(holder).n(*n));
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 时钟
+
+impl Timeline for FarmState {
+    type Frame = ();
+    fn now(&self) -> i64 {
+        self.time
+    }
+    fn set_now(&mut self, t: i64) {
+        self.time = t;
+    }
+    fn running(&self) -> bool {
+        true
+    }
+    fn begin(&mut self) {}
+    fn frame(&self) {}
+    fn next_event(&self, _: &()) -> i64 {
+        timed::next_after(self.periods().into_iter(), self.time).unwrap_or(i64::MAX)
+    }
+    fn due(&self, _: &(), t: i64) -> bool {
+        self.periods().into_iter().any(|p| timed::due(p, t))
+    }
+    fn instant(&mut self, _: &(), t: i64) {
+        self.emit(Event::new(Happened::Clock).n(t));
+    }
+}
+
+impl FarmState {
+    /// 局面上放着的定义带的“每隔多久”。
+    fn periods(&self) -> Vec<i64> {
+        self.placed_defs()
+            .into_iter()
+            .flat_map(|id| content().defs[def(id)].rules.iter())
+            .filter_map(|r| match r.when {
+                When::Every { every } if every > 0 => Some(every),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 测试
+
+fn stock(s: &FarmState, id: &str) -> i64 {
+    s.stock[res(id)]
+}
+
+#[test]
+fn the_farm_plays_by_its_rules() {
+    let mut s = FarmState::new(7);
+    assert_eq!(s.placed_defs(), vec!["farmhouse"]);
+    assert_eq!(s.next_event(&()), 30);
+
+    // 30、60、90 秒各种一棵，种子用完，地种满。
+    clock::advance(&mut s, 90);
+    assert_eq!(stock(&s, "seed"), 0);
+    assert_eq!(s.read(&grow_reading()), Some(3));
+    assert_eq!(s.placed_defs(), vec!["farmhouse", "sprout"]);
+    // 地里只收能种的：农舍和苗换不了位置。
+    let house = EntityId(1);
+    let first = s.crops().next().unwrap().id;
+    assert!(!place::swap(&mut s.things, house, first, fits));
+    assert_eq!(s.things.get(house).unwrap().at.unwrap().container, s.yard);
+
+    // 苗在 60、120、180 秒长：第一棵 120 秒熟，150 秒收；另两棵 180 秒熟，210 秒收。
+    clock::advance(&mut s, 150);
+    assert_eq!(s.done.get(&Happened::Harvested), Some(&1));
+    clock::advance(&mut s, 210);
+    assert_eq!(s.done.get(&Happened::Harvested), Some(&3));
+    // 收满三回：第三回退一颗种子，240 秒又种上。
+    assert_eq!(stock(&s, "seed"), 1);
+    let wheat_at_210 = stock(&s, "wheat");
+    assert!((3..=9).contains(&wheat_at_210), "{wheat_at_210}");
+    clock::advance(&mut s, 240);
+    assert_eq!(stock(&s, "seed"), 0);
+    assert_eq!(s.crops().count(), 1);
+    // 240 秒是两分钟的格子：麦子够四捆就卖，卖一回进五块。
+    let sold = (wheat_at_210 >= 4) as i64;
+    assert_eq!(stock(&s, "wheat"), wheat_at_210 - 4 * sold);
+    assert_eq!(stock(&s, "coin"), 5 * sold);
+    // 没有条件数的事件不记。
+    assert_eq!(s.done.get(&Happened::Planted), None);
+    assert_eq!(s.done.get(&Happened::Sold), None);
+}
+
+fn grow_reading() -> Reading<Farm> {
+    match Condition::<Farm>::at_least(Qty::Growing, 0) {
+        Condition::Read(r) => r,
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn jumping_ahead_equals_stepping_and_saves_round_trip() {
+    let mut jump = FarmState::new(11);
+    clock::advance(&mut jump, 3600);
+    let mut step = FarmState::new(11);
+    let mut t = 0;
+    while t < 3600 {
+        t = (t + 7).min(3600);
+        clock::advance(&mut step, t);
+    }
+    let a = save::encode(&jump);
+    assert_eq!(a, save::encode(&step));
+    assert!(
+        stock(&jump, "coin") > 0,
+        "an hour of farming sells something"
+    );
+
+    // 存档往返：读回来再存一样；两份接着玩一样。
+    let mut back: FarmState = save::decode(&a).unwrap();
+    assert_eq!(save::encode(&back), a);
+    clock::advance(&mut back, 7200);
+    clock::advance(&mut jump, 7200);
+    assert_eq!(save::encode(&back), save::encode(&jump));
+    assert_eq!(save::info(&a).unwrap().saved_at, 3600);
+    // 版本不对的存档不读（报错的文字是本地化层给的）。
+    let old = a.replace("\"version\":1", "\"version\":0");
+    assert!(save::decode::<FarmState>(&old).is_err());
+}
+
+#[test]
+fn the_farm_registers_its_own_words() {
+    // 动词：执行表和登记表对得上；没有的动词、多余的参数读不进来。
+    assert!(verb::mismatches::<Step, Run>(&RUN, &[]).is_empty());
+    assert_eq!(Step::Sell { n: 1 }.spec().name, "sell");
+    assert!(serde_json::from_str::<Step>(r#"{"verb": "damage"}"#).is_err());
+    assert!(serde_json::from_str::<Step>(r#"{"verb": "grow", "n": 1}"#).is_err());
+    // 条件式：写法是通用的，量和事件的规矩是这个游戏的。
+    let bad = |c: &str| {
+        let c: Condition<Farm> = serde_json::from_str(c).unwrap();
+        c.problems(())
+    };
+    assert!(bad(r#"{"read": "res", "at_least": 1}"#).len() == 1);
+    assert!(bad(r#"{"count": "clock", "at_least": 1}"#).len() == 1);
+    assert!(
+        bad(r#"{"any": [{"read": "ripe", "at_least": 1}, {"count": "sold", "above": 2}]}"#)
+            .is_empty()
+    );
+    assert!(serde_json::from_str::<Condition<Farm>>(r#"{"read": "hp_pct", "below": 5}"#).is_err());
+    let text =
+        r#"{"all":[{"read":"res","id":"coin","at_least":5},{"not":{"count":"sold","at_most":1}}]}"#;
+    let c: Condition<Farm> = serde_json::from_str(text).unwrap();
+    assert_eq!(serde_json::to_string(&c).unwrap(), text);
+    // 内容里写了没有的资源，读的时候就报出来。
+    assert!(
+        parse(&CONTENT.replace(r#""res": "coin", "n": 5"#, r#""res": "gold", "n": 5"#)).is_err()
+    );
+    // 订阅表：农舍的五条按事件分好。
+    let house = &content().defs[def("farmhouse")];
+    assert_eq!(house.subs.of(Happened::Clock), &[0, 1, 2]);
+    assert_eq!(house.subs.of(Happened::Harvested), &[3]);
+    assert_eq!(house.subs.of(Happened::Sold), &[4]);
+    assert!(house.subs.of(Happened::Planted).is_empty());
+    assert!(content().counted[Happened::Harvested.index()]);
+    assert!(!content().counted[Happened::Sold.index()]);
+}
