@@ -78,7 +78,8 @@ pub struct Entity<S> {
     /// Quality; 0 everywhere during the refactor.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tier: u8,
-    /// Tags kept between battles (none yet: battle tags do not leave the battle).
+    /// Tags this entity carries itself, by tag id, on top of what its definition carries (a
+    /// plot: the origin tags of what it used to be).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     /// The container it is in; `None` when it is nowhere (every entity until C1).
