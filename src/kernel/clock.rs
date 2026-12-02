@@ -32,10 +32,21 @@ pub trait Timeline {
 
 /// Advances `s` to `target`, firing every instant on the way.
 pub fn advance<T: Timeline>(s: &mut T, target: i64) {
+    advance_until(s, target, |_| false);
+}
+
+/// Like [`advance`], but `stop` is asked after every instant; when it says so the loop ends there
+/// and the clock stays at that instant (for a look ahead that only needs to know whether something
+/// happens at least so often). Whether it stopped early. Up to the stop, the same as [`advance`].
+pub fn advance_until<T: Timeline>(
+    s: &mut T,
+    target: i64,
+    mut stop: impl FnMut(&T) -> bool,
+) -> bool {
     if !s.running() {
         let t = s.now().max(target);
         s.set_now(t);
-        return;
+        return false;
     }
     s.begin();
     let mut guard = 0;
@@ -51,7 +62,11 @@ pub fn advance<T: Timeline>(s: &mut T, target: i64) {
             break;
         }
         s.instant(&f, t);
+        if stop(s) {
+            return true;
+        }
     }
     let t = s.now().max(target);
     s.set_now(t);
+    false
 }
