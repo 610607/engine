@@ -8,9 +8,6 @@
 /// Seconds per game hour: the hourly settlement is the one event every timeline has.
 pub const HOUR: i64 = 3600;
 
-/// Upper bound on instants per [`advance`] call, against a timeline that never moves on.
-const MAX_INSTANTS: u32 = 100_000;
-
 /// What the clock needs from a game state.
 pub trait Timeline {
     /// Facts fixed for one instant, computed once before it (e.g. which tiles are on the border).
@@ -49,14 +46,14 @@ pub fn advance_until<T: Timeline>(
         return false;
     }
     s.begin();
-    let mut guard = 0;
-    while s.now() < target && guard < MAX_INSTANTS {
-        guard += 1;
+    while s.now() < target {
         let f = s.frame();
         let t = s.next_event(&f).min(target);
-        if t <= s.now() {
-            break;
-        }
+        assert!(
+            t > s.now(),
+            "timeline must schedule an instant after {}",
+            s.now()
+        );
         s.set_now(t);
         if t == target && !s.due(&f, t) {
             break;
@@ -66,7 +63,52 @@ pub fn advance_until<T: Timeline>(
             return true;
         }
     }
-    let t = s.now().max(target);
-    s.set_now(t);
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default, Debug, PartialEq)]
+    struct EverySecond {
+        now: i64,
+        fired: usize,
+    }
+
+    impl Timeline for EverySecond {
+        type Frame = ();
+        fn now(&self) -> i64 {
+            self.now
+        }
+        fn set_now(&mut self, t: i64) {
+            self.now = t;
+        }
+        fn running(&self) -> bool {
+            true
+        }
+        fn begin(&mut self) {}
+        fn frame(&self) {}
+        fn next_event(&self, _: &()) -> i64 {
+            self.now + 1
+        }
+        fn due(&self, _: &(), _: i64) -> bool {
+            true
+        }
+        fn instant(&mut self, _: &(), _: i64) {
+            self.fired += 1;
+        }
+    }
+
+    #[test]
+    fn long_advances_process_every_instant_and_can_stop_late() {
+        let mut once = EverySecond::default();
+        advance(&mut once, 100_003);
+        assert_eq!(once.fired, 100_003);
+        let mut split = EverySecond::default();
+        assert!(advance_until(&mut split, 100_003, |s| s.fired == 100_002));
+        assert_eq!(split.now, 100_002);
+        advance(&mut split, 100_003);
+        assert_eq!(once, split);
+    }
 }
