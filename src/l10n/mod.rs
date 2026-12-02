@@ -146,6 +146,133 @@ fn is_quiet() -> bool {
     QUIET.with(|q| q.get())
 }
 
+// ---------------------------------------------------------------- mentions (docs/ref-contract.md)
+//
+// A sentence the engine renders may name things (a tag, a tile, an operative). Clients want to
+// know which stretch of the text is which thing, without matching names back. While `with_refs`
+// runs, `mark` wraps a name in three private-use characters that carry the thing's kind and id;
+// they survive every later `t!`, `format!` and `join` unchanged, and the JSON boundary
+// (`client::refs`) turns each marked string back into plain text plus a list of segments.
+// Outside `with_refs` (the text client, logs, tools, saves) `mark` gives the bare name, so plain
+// text is exactly what it always was. This layer knows no kinds: they are strings to it.
+
+const MARK_OPEN: char = '\u{E000}';
+const MARK_MID: char = '\u{E001}';
+const MARK_CLOSE: char = '\u{E002}';
+
+thread_local! {
+    static REFS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `f` with mentions marked (see above). Only the JSON boundary calls it; nothing built
+/// inside may be kept past it.
+pub fn with_refs<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            REFS.with(|q| q.set(self.0));
+        }
+    }
+    let _restore = Restore(REFS.with(|q| q.replace(true)));
+    f()
+}
+
+/// Whether mentions are being marked.
+pub fn refs_on() -> bool {
+    REFS.with(|q| q.get())
+}
+
+/// `name` as a mention of the thing `kind`/`id` (marked only inside `with_refs`).
+pub fn mark(kind: &str, id: &str, name: &str) -> String {
+    if !refs_on() || is_quiet() {
+        return name.to_string();
+    }
+    let name = plain(name);
+    format!("{MARK_OPEN}{kind}:{id}{MARK_MID}{name}{MARK_CLOSE}")
+}
+
+/// Whether `s` holds a marked mention.
+pub fn has_marks(s: &str) -> bool {
+    s.contains(MARK_OPEN)
+}
+
+/// `s` with the marks taken out: the text a reader sees.
+pub fn plain(s: &str) -> String {
+    if !has_marks(s) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut skip = false;
+    for c in s.chars() {
+        match c {
+            MARK_OPEN => skip = true,
+            MARK_MID => skip = false,
+            MARK_CLOSE => {}
+            c if !skip => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// One stretch of a marked string: plain text, or a mention of `kind`/`id`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece {
+    pub text: String,
+    pub mention: Option<(String, String)>,
+}
+
+/// Brackets a mention may sit in; they go with the mention's piece (the client draws the
+/// mention as a chip in their place).
+const BRACKETS: [(char, char); 4] = [('〔', '〕'), ('「', '」'), ('[', ']'), ('【', '】')];
+
+/// `s` cut into pieces. Joining the pieces' `text` gives `plain(s)` exactly; a mention written
+/// inside a pair of brackets takes the brackets into its piece.
+pub fn pieces(s: &str) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    let mut text = String::new();
+    let mut rest = s;
+    while let Some(open) = rest.find(MARK_OPEN) {
+        text.push_str(&rest[..open]);
+        let after = &rest[open + MARK_OPEN.len_utf8()..];
+        let (Some(mid), Some(close)) = (after.find(MARK_MID), after.find(MARK_CLOSE)) else {
+            break;
+        };
+        let head = &after[..mid];
+        let name = &after[mid + MARK_MID.len_utf8()..close];
+        rest = &after[close + MARK_CLOSE.len_utf8()..];
+        let (kind, id) = head.split_once(':').unwrap_or((head, ""));
+        let mut shown = name.to_string();
+        // Brackets right around it go with it.
+        if let Some(&(o, c)) = BRACKETS
+            .iter()
+            .find(|(o, c)| text.ends_with(*o) && rest.starts_with(*c))
+        {
+            text.pop();
+            shown = format!("{o}{shown}{c}");
+            rest = &rest[c.len_utf8()..];
+        }
+        if !text.is_empty() {
+            out.push(Piece {
+                text: std::mem::take(&mut text),
+                mention: None,
+            });
+        }
+        out.push(Piece {
+            text: shown,
+            mention: Some((kind.to_string(), id.to_string())),
+        });
+    }
+    text.push_str(&plain(rest));
+    if !text.is_empty() {
+        out.push(Piece {
+            text,
+            mention: None,
+        });
+    }
+    out
+}
+
 /// The string for `key`, or the key itself when no catalog has it.
 pub fn tr(key: &str) -> String {
     if is_quiet() {
@@ -264,6 +391,26 @@ pub enum Arg {
     Plain(String),
     /// Another catalog entry or phrase, rendered in the reader's language.
     Text(Text),
+    /// A mention of one thing (a tile, a squad, an operative): how it reads, and which thing it
+    /// is (docs/ref-contract.md).
+    Ref(Mention),
+}
+
+/// A kept mention: the thing's kind and id (strings to this layer) and how it reads.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Mention {
+    pub kind: String,
+    pub id: String,
+    pub shown: Box<Arg>,
+}
+
+/// `shown` as a mention of `kind`/`id`, to keep in a [`Text`].
+pub fn mention(kind: &str, id: impl ToString, shown: impl Into<Arg>) -> Arg {
+    Arg::Ref(Mention {
+        kind: kind.to_string(),
+        id: id.to_string(),
+        shown: Box::new(shown.into()),
+    })
 }
 
 impl Text {
@@ -296,9 +443,17 @@ impl Text {
             .zip(&rendered)
             .map(|(k, v)| (k.as_str(), v as &dyn Display))
             .collect();
-        match self.item {
+        let out = match self.item {
             Some(i) => item(&self.key, i, &args),
             None => fmt(&self.key, &args),
+        };
+        // A content name kept as its key (`name("doctrine", id)`) is a mention of that entry.
+        match (refs_on(), self.item, self.key.strip_suffix(".name")) {
+            (true, None, Some(head)) if self.args.is_empty() => match head.split_once('.') {
+                Some((kind, id)) => mark(kind, id, &out),
+                None => out,
+            },
+            _ => out,
         }
     }
 }
@@ -314,7 +469,14 @@ impl Arg {
         match self {
             Arg::Plain(s) => s.clone(),
             Arg::Text(t) => t.render(),
+            Arg::Ref(m) => mark(&m.kind, &m.id, &m.shown.render()),
         }
+    }
+}
+
+impl std::fmt::Display for Arg {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.render())
     }
 }
 
