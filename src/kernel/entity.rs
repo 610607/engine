@@ -404,11 +404,20 @@ impl<S: Clone> Store<S> {
     /// Put entity `id` at `to`, taking it out of wherever it was. Says nothing about whether it
     /// belongs there or the slot is free: the rules above the store check that first.
     pub fn place(&mut self, id: EntityId, to: Place) {
-        self.take(id);
-        self.index(id, to);
-        if let Some(e) = self.get_mut(id) {
-            e.at = Some(to);
+        self.try_place(id, to);
+    }
+
+    /// Move only when both endpoints exist. A failed move leaves both indexes unchanged.
+    pub fn try_place(&mut self, id: EntityId, to: Place) -> bool {
+        let Ok(at) = self.slot(id) else { return false };
+        if self.container(to.container).is_none() {
+            return false;
         }
+        if let Some(previous) = self.items[at].at.replace(to) {
+            self.unindex(id, previous);
+        }
+        self.index(id, to);
+        true
     }
 
     /// Take entity `id` out of the container it is in; it is then nowhere.

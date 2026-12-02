@@ -15,7 +15,7 @@ pub fn free<S: Clone>(store: &Store<S>, id: EntityId, c: &Container, to: Place) 
         (Shape::Slots(n), Some(k)) => {
             k < n && store.within(c.id).all(|(s, x)| s != Some(k) || x == id)
         }
-        (Shape::Rows(rows), Some(k)) => store
+        (Shape::Rows(rows), Some(k)) if rows > 0 => store
             .within(c.id)
             .all(|(s, x)| s.map(|s| s / rows) != Some(k / rows) || x == id),
         _ => false,
@@ -44,11 +44,7 @@ pub fn place<S: Clone>(
     to: Place,
     fits: impl FnOnce(&Store<S>, EntityId, Place) -> bool,
 ) -> bool {
-    if !fits(store, id, to) {
-        return false;
-    }
-    store.place(id, to);
-    true
+    fits(store, id, to) && store.try_place(id, to)
 }
 
 /// 交换 `a`、`b` 的位置；两个都得放得进对方原来的位置（判断时对方已经让开）。不行就都放回原处，
@@ -86,4 +82,44 @@ pub fn swap_first_pair(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::entity::ContainerId;
+
+    #[test]
+    fn failed_placements_preserve_occupancy_across_a_save() {
+        let mut store = Store::default();
+        let id = EntityId(7);
+        store.insert(Entity::new(id, "piece", ()));
+        let slots = store.open(None, 0, Shape::Slots(2));
+        let home = Place {
+            container: slots,
+            slot: Some(0),
+        };
+        store.place(id, home);
+
+        let missing = Place {
+            container: ContainerId(slots.0 + 1),
+            slot: Some(0),
+        };
+        assert!(!place(&mut store, id, missing, |_, _, _| true));
+        assert_eq!(store.get(id).unwrap().at, Some(home));
+        assert_eq!(store.in_slot(slots, 0), Some(id));
+
+        let rows = store.open(None, 0, Shape::Rows(0));
+        let no_row = Place {
+            container: rows,
+            slot: Some(0),
+        };
+        assert!(!fits(&store, id, no_row, |_, _, _| true));
+        store.remove(id);
+        assert!(!place(&mut store, id, home, |_, _, _| true));
+        assert_eq!(store.within(slots).len(), 0);
+        let loaded: Store<()> =
+            serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
+        assert_eq!(loaded.in_slot(slots, 0), store.in_slot(slots, 0));
+    }
 }
