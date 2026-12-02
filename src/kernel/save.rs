@@ -22,8 +22,6 @@ pub trait Saved: Serialize + DeserializeOwned {
     fn device(&self) -> &str;
     /// Game time of the save (unix seconds).
     fn saved_at(&self) -> i64;
-    /// Restore runtime invariants after a save of the current version passes validation.
-    fn after_load(&mut self) {}
 }
 
 #[derive(Serialize, Deserialize)]
@@ -96,10 +94,7 @@ pub fn decode<S: Saved>(json: &str) -> Result<S, String> {
     if fnv64(body.as_bytes()) != env.checksum {
         return Err(t!("err.save.checksum"));
     }
-    let mut state: S =
-        serde_json::from_value(env.state).map_err(|e| t!("err.save.bad_shape", err = e))?;
-    state.after_load();
-    Ok(state)
+    serde_json::from_value(env.state).map_err(|e| t!("err.save.bad_shape", err = e))
 }
 
 /// Later of two saves of the same game: higher revision wins, then later time, then device name
