@@ -279,6 +279,7 @@ pub fn tr(key: &str) -> String {
         return String::new();
     }
     match entry(key) {
+        Some(Entry::One(s)) if s.contains('{') => fill(s, &[]),
         Some(Entry::One(s)) => s.clone(),
         Some(Entry::Many(v)) => v.join(", "),
         None => key.to_string(),
@@ -328,7 +329,20 @@ fn item(key: &str, i: u16, args: &[(&str, &dyn Display)]) -> String {
     }
 }
 
-/// Only `{identifier}` is a placeholder, so JSON examples like `{"cmd":"claim"}` pass through.
+/// Catalog names and short names can be used as parameters alongside ordinary identifiers.
+fn catalog_param(name: &str) -> Option<String> {
+    let (name, key) = name.split_once('|').unwrap_or((name, name));
+    let (kind, rest) = name.split_once('.')?;
+    let (id, field) = rest.split_once('.')?;
+    if !matches!(field, "name" | "short") {
+        return None;
+    }
+    match entry(key)? {
+        Entry::One(s) => Some(mark(kind, id, s)),
+        Entry::Many(_) => None,
+    }
+}
+
 pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
     let mut out = String::with_capacity(template.len() + 16);
     let mut rest = template;
@@ -337,14 +351,20 @@ pub fn fill(template: &str, args: &[(&str, &dyn Display)]) -> String {
         let after = &rest[open + 1..];
         let close = after.find('}');
         let name = close.map(|c| &after[..c]).unwrap_or("");
-        let ident = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        let ident = !name.is_empty()
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '|'));
         match (close, ident) {
             (Some(c), true) => {
                 match args.iter().find(|(n, _)| *n == name) {
                     Some((_, v)) => {
                         let _ = write!(out, "{v}");
                     }
-                    None => out.push_str(&rest[open..open + c + 2]),
+                    None => match catalog_param(name) {
+                        Some(s) => out.push_str(&s),
+                        None => out.push_str(&rest[open..open + c + 2]),
+                    },
                 }
                 rest = &after[c + 1..];
             }
