@@ -5,7 +5,7 @@
 //! 这里叫 `takes`），和这个位置**空不空**（看容器的形状，这里管）。放（[`place`]）和交换
 //! （[`swap`]）都先问 [`fits`]。这个游戏的 `takes` 在 `mech/query.rs`（`Cycle::fits`）。
 
-use crate::kernel::entity::{Container, Entity, EntityId, Place, Shape, Store};
+use crate::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
 
 /// `to` 这个位置对实体 `id` 来说是空的：一袋总是；有编号的槽，这一格没别人；前后排，这一个
 /// 次序上没别人（自己不算）。
@@ -122,4 +122,56 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
         assert_eq!(loaded.in_slot(slots, 0), store.in_slot(slots, 0));
     }
+}
+
+/// 链能有多深：再深就当成绕回来了，不再走（引擎层不禁止容器成环）。
+const CHAIN_MAX: u8 = 32;
+
+/// 往上的链：`id` 所在容器的主人，那一个所在容器的主人……（不含 `id`），每个带它离 `id` 几步
+/// （1 起），最多 `n` 步（`None`：到头）。
+pub fn up<S: Clone>(store: &Store<S>, id: EntityId, n: Option<u8>) -> Vec<(EntityId, u8)> {
+    let mut out = Vec::new();
+    let mut at = id;
+    for d in 1..=n.unwrap_or(CHAIN_MAX).min(CHAIN_MAX) {
+        let Some(owner) = store
+            .get(at)
+            .and_then(|e| e.at)
+            .and_then(|p| store.container(p.container))
+            .and_then(|c| c.owner)
+        else {
+            break;
+        };
+        out.push((owner, d));
+        at = owner;
+    }
+    out
+}
+
+/// 往下：`held(e)` 说实体 `e` 名下有哪些容器（引擎层不反查，由游戏给）；从 `id` 名下的容器起，
+/// 一层层收里面的东西，每个带它离 `id` 几步（1 起）和它所在的容器，最多 `n` 步（`None`：
+/// 到头）。先近后远，同一层按容器、再按容器里的次序。
+pub fn down<S: Clone>(
+    store: &Store<S>,
+    id: EntityId,
+    n: Option<u8>,
+    held: impl Fn(EntityId) -> Vec<ContainerId>,
+) -> Vec<(EntityId, u8, ContainerId)> {
+    let mut out = Vec::new();
+    let mut level = vec![id];
+    for d in 1..=n.unwrap_or(CHAIN_MAX).min(CHAIN_MAX) {
+        let mut next = Vec::new();
+        for e in &level {
+            for c in held(*e) {
+                for (_, x) in store.within(c) {
+                    out.push((x, d, c));
+                    next.push(x);
+                }
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    out
 }

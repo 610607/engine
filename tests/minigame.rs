@@ -680,3 +680,31 @@ fn the_farm_registers_its_own_words() {
     assert!(content().counted[Happened::Harvested.index()]);
     assert!(!content().counted[Happened::Sold.index()]);
 }
+
+/// 链的遍历（`rules::place::up`、`down`）是通用的：这个小游戏里谁名下有哪个容器由它自己说。
+/// 农舍名下开一个地窖，地窖里放一棵苗：往上一步是农舍，从农舍往下一步是那棵苗。
+#[test]
+fn the_chain_runs_through_whoever_holds_a_container() {
+    let mut s = FarmState::new(1);
+    let house = s.things.within(s.yard).next().unwrap().1;
+    let cellar = s.things.open(Some(house), YARD, Shape::Bag);
+    let sprout = s.spawn("sprout");
+    s.things.place(
+        sprout,
+        Place {
+            container: cellar,
+            slot: None,
+        },
+    );
+    assert_eq!(place::up(&s.things, sprout, None), vec![(house, 1)]);
+    assert!(
+        place::up(&s.things, house, None).is_empty(),
+        "the yard is nobody's"
+    );
+    let held = |e: EntityId| if e == house { vec![cellar] } else { vec![] };
+    assert_eq!(
+        place::down(&s.things, house, None, held),
+        vec![(sprout, 1, cellar)]
+    );
+    assert!(place::down(&s.things, sprout, None, held).is_empty());
+}
