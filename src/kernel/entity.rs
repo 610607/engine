@@ -443,6 +443,35 @@ impl<S: Clone> Store<S> {
         v.iter().find(|x| x.0 == k).map(|x| EntityId(x.1))
     }
 
+    /// Whether the lookup tables (`ids`, `starts`, `inside`) agree with the entities, as a load
+    /// would rebuild them. For tests and self-checks: the tables are never saved, so a slip in
+    /// keeping them would not show in a save until the next load.
+    pub fn consistent(&self) -> bool {
+        let ids: Vec<u32> = self.items.iter().map(|e| e.id.0).collect();
+        if ids != self.ids || band_starts(&ids) != self.starts || !ids.is_sorted() {
+            return false;
+        }
+        let mut keys: Vec<(u32, u16, u32)> = Vec::new();
+        for e in &self.items {
+            if let Some(at) = e.at {
+                if at.container.0 as usize >= self.containers.len() {
+                    return false;
+                }
+                keys.push((at.container.0, at.slot.unwrap_or(0), e.id.0));
+            }
+        }
+        keys.sort_unstable();
+        let mut inside = vec![Vec::new(); self.containers.len()];
+        for (c, slot, id) in keys {
+            inside[c as usize].push((slot, id));
+        }
+        self.inside.len() == self.containers.len()
+            && inside
+                .iter()
+                .zip(&self.inside)
+                .all(|(want, have)| want.as_slice() == have.as_slice())
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
