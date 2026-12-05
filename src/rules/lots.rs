@@ -218,6 +218,19 @@ impl Lots {
         Some(lot)
     }
 
+    /// 边挨着 `id` 的别的地，按绕外面一圈（[`ring`]）先碰到的先后，每块一次。
+    pub fn next_to(&self, id: u32) -> Vec<u32> {
+        let mut out = Vec::new();
+        if let Some(l) = self.get(id) {
+            for c in ring(self.grid, &l) {
+                if let Some(b) = self.at(c).filter(|&b| b != id && !out.contains(&b)) {
+                    out.push(b);
+                }
+            }
+        }
+        out
+    }
+
     /// 边挨着边的每一对 `(小编号, 大编号)`，每对一次，按编号排。
     pub fn touching(&self) -> Vec<(u32, u32)> {
         let mut out = Vec::new();

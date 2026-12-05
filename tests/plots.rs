@@ -163,3 +163,82 @@ fn doors_must_open_on_the_road_network_of_the_core() {
     roads[at(5, ROAD_Y) as usize] = false;
     assert!(!on_net(&roads, shop));
 }
+
+// ---- 一般化验证（#244 验收、#207）：建筑联动用反应表的读法 ----
+//
+// 战斗里“标签落在一个人身上”和城市里“两座建筑边挨着”是同一种东西：一张反应表，每行写
+// 两边带什么标签（`data::grammar::meet::Meet`，和 `reactions.json` 的 `meet` 同一种写法），
+// 场合说谁和谁碰面，读法是规则层的 `rules::react`。小镇的表也这样写，碰面由占地
+// （`Lots::next_to`）给：多格建筑边挨着，自动对。
+
+use idle_engine::data::grammar::meet::Meet;
+use idle_engine::rules::react::{self, Count};
+use serde::Deserialize;
+
+/// 小镇的标签。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Tag {
+    Home,
+    Water,
+    Trade,
+}
+
+/// 小镇反应表的一行：两边碰上了，这一边的收成加几成（万分比）。`meet` 和本游戏的表同一种写法。
+#[derive(Debug, Deserialize)]
+struct Row {
+    meet: Meet<Tag>,
+    bp: i32,
+}
+
+const TABLE: &str = r#"[
+    {"meet": ["home", "water"], "bp": 1000},
+    {"meet": ["home", "trade"], "bp": 500},
+    {"meet": "same", "bp": 200}
+]"#;
+
+/// 编号 `id` 的这块地从边挨着的地得到几成（`tags` 按编号给每块地带的标签）。
+fn bonus(town: &Lots, tags: &[Vec<Tag>], rows: &[Row], id: u32) -> i32 {
+    let s = react::scene(
+        || rows.iter(),
+        |_, _| true,
+        |me: u32| town.next_to(me).into_iter(),
+        |r: &Row, me: u32, other: u32| {
+            r.meet
+                .met(&tags[me as usize], |t| tags[other as usize].contains(&t))
+        },
+    );
+    // 同一种联动在一座建筑上不叠加（一行只取第一个碰上的），不同的联动叠加。
+    react::read(&s, id, Count::First).map(|h| h.row.bp).sum()
+}
+
+#[test]
+fn the_reaction_table_reads_multi_cell_neighbours() {
+    let rows: Vec<Row> = serde_json::from_str(TABLE).unwrap();
+    let mut town = Lots::new(GRID);
+    // 一座 3×3 的大宅，右边挨着两口井（同一种联动，只算一次），下边挨着一座 2×2 的集市。
+    let manor = town.place(lot(0, 0, 3, (3, 2))).unwrap();
+    let well = town.place(lot(3, 0, 1, (4, 0))).unwrap();
+    let well2 = town.place(lot(3, 1, 1, (4, 1))).unwrap();
+    let market = town.place(lot(1, 3, 2, (1, 5))).unwrap();
+    // 再一座房子，只挨着集市。
+    let cottage = town.place(lot(3, 3, 1, (4, 3))).unwrap();
+    let tags = vec![
+        vec![Tag::Home],
+        vec![Tag::Water],
+        vec![Tag::Water],
+        vec![Tag::Trade],
+        vec![Tag::Home],
+    ];
+    assert_eq!(town.next_to(manor), vec![well, well2, market]);
+    assert_eq!(bonus(&town, &tags, &rows, manor), 1000 + 500);
+    // 井和井挨着：“同一个”那一行。
+    assert_eq!(bonus(&town, &tags, &rows, well), 200);
+    assert_eq!(bonus(&town, &tags, &rows, cottage), 500);
+    // 集市不是住处，读不到前两行；拆掉一口井，大宅的井水联动还在（另一口），再拆就没了。
+    assert_eq!(bonus(&town, &tags, &rows, market), 0);
+    town.remove(well);
+    assert_eq!(bonus(&town, &tags, &rows, manor), 1500);
+    town.remove(well2);
+    assert_eq!(bonus(&town, &tags, &rows, manor), 500);
+}
