@@ -10,7 +10,7 @@
 //!   交回去由发事件的地方执行。
 //! - **计数**（[`count`]）：条件式里有人数它（`{"count": …}`）的事件，这一轮发生了几次。
 //!
-//! 这个游戏的地图上的分发在 `mech/bus.rs`，战斗里的在 `mech/listen.rs`。
+//! 这个游戏的地图上的分发在 `mech/bus.rs`，战斗里的在 `battle/listen.rs`。
 
 use crate::data::grammar::{Hears, Kind};
 use std::collections::BTreeMap;

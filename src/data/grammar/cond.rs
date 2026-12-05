@@ -12,7 +12,7 @@
 //! - 眼前这件事：`{"event": {...}}`，里面写什么由游戏定（[`Vocab::Filter`]）。
 //!
 //! 这里只管写法、组合、比较和进度，不认识任何一个量、事件的意思：量的清单、参数的规矩、怎么读
-//! 都是游戏的（这个游戏的在 `data::condition`、`mech/measure.rs`、`mech/effects.rs`）。
+//! 都是游戏的（这个游戏的在 `data::condition`、`mech/measure.rs`、`battle/effects.rs`）。
 
 use super::Vocab;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
