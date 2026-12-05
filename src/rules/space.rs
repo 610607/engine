@@ -97,6 +97,33 @@ pub fn reach<G: Graph>(g: &G, from: &[usize], budget: G::Cost) -> Vec<(usize, G:
     out
 }
 
+/// 连通分量：走得进去的点（`enter` 不是 `None`）按“挨着就连着”分组，组号从 0 起按组里最小的
+/// 下标排；走不进去的点是 `None`。两个点组号相同就互相走得到（不管花多少），所以问“门连没
+/// 连到路网”“两处是不是一张路网”只要比组号。图不变时可以算一次存着。
+pub fn components<G: Graph>(g: &G) -> Vec<Option<u32>> {
+    let n = g.size();
+    let mut out: Vec<Option<u32>> = vec![None; n];
+    let mut next = 0u32;
+    let mut stack = Vec::new();
+    for s in 0..n {
+        if out[s].is_some() || g.enter(s).is_none() {
+            continue;
+        }
+        out[s] = Some(next);
+        stack.push(s);
+        while let Some(u) = stack.pop() {
+            for v in g.neighbors(u) {
+                if out[v].is_none() && g.enter(v).is_some() {
+                    out[v] = Some(next);
+                    stack.push(v);
+                }
+            }
+        }
+        next += 1;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
