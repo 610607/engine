@@ -52,6 +52,59 @@ pub struct Lots {
     cell: Vec<Option<u32>>,
 }
 
+impl Lot {
+    /// 一格大的地（没有门）：多格建筑来之前，每座建筑就是这样一块。
+    pub fn cell(at: u16) -> Lot {
+        Lot {
+            at,
+            size: 1,
+            door: None,
+        }
+    }
+}
+
+/// 这块地的左上角和右下角（含），出界是 `None`。
+fn corners(grid: Grid, lot: &Lot) -> Option<((i32, i32), (i32, i32))> {
+    if lot.size == 0 || lot.at as usize >= grid.tiles() {
+        return None;
+    }
+    let (x, y) = grid.xy(lot.at);
+    let s = lot.size as i32 - 1;
+    grid.idx(x + s, y + s)?;
+    Some(((x, y), (x + s, y + s)))
+}
+
+/// 外面一圈，绕着走一圈的顺序：从上边左头起顺时针（上边从左到右、右边从上到下、下边从右到
+/// 左、左边从下到上），不含四个角，只算图里的格。一格大的地正好是上、右、下、左，和
+/// `Grid::neighbors` 一样。
+pub fn ring(grid: Grid, lot: &Lot) -> Vec<u16> {
+    let Some(((x0, y0), (x1, y1))) = corners(grid, lot) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    out.extend((x0..=x1).filter_map(|x| grid.idx(x, y0 - 1)));
+    out.extend((y0..=y1).filter_map(|y| grid.idx(x1 + 1, y)));
+    out.extend((x0..=x1).rev().filter_map(|x| grid.idx(x, y1 + 1)));
+    out.extend((y0..=y1).rev().filter_map(|y| grid.idx(x0 - 1, y)));
+    out
+}
+
+/// 从这块地的外边缘到一格隔几格：在地里面是 0，边挨着是 1；出界是 `None`。一格大的地就是
+/// 两格之间的距离。
+pub fn reach(grid: Grid, lot: &Lot, cell: u16, metric: Metric) -> Option<i32> {
+    let ((x0, y0), (x1, y1)) = corners(grid, lot)?;
+    if cell as usize >= grid.tiles() {
+        return None;
+    }
+    let (x, y) = grid.xy(cell);
+    let dx = (x0 - x).max(x - x1).max(0);
+    let dy = (y0 - y).max(y - y1).max(0);
+    Some(match metric {
+        Metric::Manhattan => dx + dy,
+        Metric::Chebyshev => dx.max(dy),
+    })
+}
+
 impl Lots {
     pub fn new(grid: Grid) -> Self {
         Lots {
@@ -80,15 +133,8 @@ impl Lots {
         (0..self.lots.len() as u32).filter(|&i| self.lots[i as usize].is_some())
     }
 
-    /// 这块地的左上角和右下角（含），出界是 `None`。
     fn corners(&self, lot: &Lot) -> Option<((i32, i32), (i32, i32))> {
-        if lot.size == 0 || lot.at as usize >= self.grid.tiles() {
-            return None;
-        }
-        let (x, y) = self.grid.xy(lot.at);
-        let s = lot.size as i32 - 1;
-        self.grid.idx(x + s, y + s)?;
-        Some(((x, y), (x + s, y + s)))
+        corners(self.grid, lot)
     }
 
     /// 这块地占的格，按下标。
@@ -291,6 +337,37 @@ mod tests {
         assert_eq!(l.check(&e), Err(Clash::Door), "the door cell is taken");
         l.remove(a);
         assert!(l.check(&lot(2, 2, 2)).is_ok());
+    }
+
+    #[test]
+    fn the_ring_goes_round_clockwise_and_a_cell_matches_the_grid() {
+        for i in G.all() {
+            let ring = ring(G, &Lot::cell(i));
+            assert_eq!(ring, G.neighbors(i).collect::<Vec<_>>());
+            for j in G.all() {
+                assert_eq!(
+                    reach(G, &Lot::cell(i), j, Metric::Manhattan),
+                    Some(G.manhattan(i, j))
+                );
+            }
+        }
+        let two = lot(1, 1, 2);
+        let at = |x, y| G.idx(x, y).unwrap();
+        assert_eq!(
+            ring(G, &two),
+            vec![
+                at(1, 0),
+                at(2, 0),
+                at(3, 1),
+                at(3, 2),
+                at(2, 3),
+                at(1, 3),
+                at(0, 2),
+                at(0, 1)
+            ]
+        );
+        assert_eq!(reach(G, &two, at(2, 2), Metric::Manhattan), Some(0));
+        assert_eq!(reach(G, &two, at(4, 4), Metric::Chebyshev), Some(2));
     }
 
     #[test]
