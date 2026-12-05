@@ -163,6 +163,15 @@ impl<V: Vocab> Condition<V> {
         })
     }
 
+    /// 底下读的量（`read`，按先根后子的顺序，不去重）。`count` 读的是事件总线的计数，
+    /// `event` 读眼前这件事，都不是量，不在里面。
+    pub fn reads(&self) -> impl Iterator<Item = V::Qty> + '_ {
+        self.walk().into_iter().filter_map(|c| match c {
+            Condition::Read(r) => Some(r.q),
+            _ => None,
+        })
+    }
+
     /// 底下点名的标签。
     pub fn tags(&self) -> Vec<V::Tag> {
         self.walk()

@@ -5,16 +5,18 @@
 //! 读法或执行函数编译不过）。这个游戏的词汇是 `data::vocab::Game`；`engine/tests/minigame.rs`
 //! 是另一个游戏的。
 //!
-//! 这里只有格式：条件式（[`cond`]）、事件（[`event`]）、动词登记表的格式（[`verb`]）。分发、
-//! 读条件、执行动词、定时、容器的读写在规则层（`rules`）。这个目录只许用本地化层、引擎层
-//! 和自己（`tests/layers.rs` 拦）。
+//! 这里只有格式：条件式（[`cond`]）、事件（[`event`]）、动词登记表的格式（[`verb`]）、读写足迹
+//! （[`footprint`]）。分发、读条件、执行动词、定时、容器的读写在规则层（`rules`）。这个目录
+//! 只许用本地化层、引擎层和自己（`tests/layers.rs` 拦）。
 
 pub mod cond;
 pub mod event;
+pub mod footprint;
 pub mod verb;
 
 pub use cond::{Cmp, Condition, Counted, Leaf, Reading};
 pub use event::{Event, Hears, Kind};
+pub use footprint::{Footprint, Overlap, Touches};
 pub use verb::{Verb, VerbSpec};
 
 use serde::de::DeserializeOwned;

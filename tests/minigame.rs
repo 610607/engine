@@ -17,7 +17,8 @@
 //! （`rules::timed`）。本地化层只在存档读不了时给报错的文字（`kernel::save` 用它）。
 
 use idle_engine::data::grammar::{
-    Condition, Counted, Event, Hears, Kind, Reading, Verb, VerbSpec, Vocab,
+    Condition, Counted, Event, Footprint, Hears, Kind, Overlap, Reading, Touches, Verb, VerbSpec,
+    Vocab,
 };
 use idle_engine::kernel::clock::{self, Timeline};
 use idle_engine::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
@@ -140,6 +141,45 @@ impl Verb for Step {
             Step::Grow {} => 2,
             Step::Harvest {} => 3,
             Step::Sell { .. } => 4,
+        }
+    }
+}
+
+/// 读写足迹（#215）：菜地的量就是条件式能读的那三样。
+impl Overlap for Qty {}
+
+impl Touches<Qty> for Step {
+    fn touches(&self, fp: &mut Footprint<Qty>) {
+        match self {
+            Step::Add { .. } => {
+                fp.read(Qty::Res).write(Qty::Res);
+            }
+            Step::Plant {} => {
+                fp.read(Qty::Res).write(Qty::Res).write(Qty::Growing);
+            }
+            Step::Grow {} => {
+                fp.read(Qty::Growing).write(Qty::Ripe);
+            }
+            Step::Harvest {} => {
+                fp.read(Qty::Ripe)
+                    .write(Qty::Ripe)
+                    .write(Qty::Growing)
+                    .write(Qty::Res);
+            }
+            Step::Sell { .. } => {
+                fp.read(Qty::Res).write(Qty::Res);
+            }
+        }
+    }
+}
+
+impl Touches<Qty> for Rule {
+    fn touches(&self, fp: &mut Footprint<Qty>) {
+        for q in self.cond.reads() {
+            fp.read(q);
+        }
+        for s in &self.then {
+            s.touches(fp);
         }
     }
 }
@@ -683,6 +723,29 @@ fn the_farm_registers_its_own_words() {
 
 /// 链的遍历（`rules::place::up`、`down`）是通用的：这个小游戏里谁名下有哪个容器由它自己说。
 /// 农舍名下开一个地窖，地窖里放一棵苗：往上一步是农舍，从农舍往下一步是那棵苗。
+/// 足迹的格式是通用的：菜地也登记、也能比。卖麦子的和种地的都改资源，先后会影响结果；
+/// 长岁数的只碰苗。
+#[test]
+fn the_farm_has_footprints_too() {
+    let c = content();
+    let fps: Vec<Footprint<Qty>> = c
+        .defs
+        .iter()
+        .flat_map(|d| &d.rules)
+        .map(|r| r.footprint())
+        .collect();
+    assert!(fps.iter().any(|f| f.writes(Qty::Res)));
+    let grow = Step::Grow {}.footprint();
+    let sell = Step::Sell { n: 1 }.footprint();
+    let plant = Step::Plant {}.footprint();
+    assert!(
+        !grow.clashes(&sell),
+        "growing and selling touch different things"
+    );
+    assert!(sell.clashes(&plant), "both spend from the stores");
+    assert!(grow.clashes(&plant), "planting adds what grows");
+}
+
 #[test]
 fn the_chain_runs_through_whoever_holds_a_container() {
     let mut s = FarmState::new(1);
