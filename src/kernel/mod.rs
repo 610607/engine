@@ -4,6 +4,7 @@
 //! entities in [`entity::Store`] with a state type of its own.
 
 pub mod clock;
+pub mod cols;
 pub mod entity;
 pub mod geom;
 pub mod hash;
