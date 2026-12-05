@@ -12,9 +12,11 @@
 //! | [`verb`] | 动词的执行表：按登记表的下标取函数，执行表和登记表对得上 |
 //! | [`timed`] | “每隔多久”：哪些定义在局面上、下一刻、这一刻轮到谁 |
 //! | [`place`] | 实体和容器：位置空不空、能不能放、放、交换 |
+//! | [`space`] | 空间：图上花得最少的路、预算内能到哪（游戏给邻接、能不能进、花费） |
 
 pub mod bus;
 pub mod cond;
 pub mod place;
+pub mod space;
 pub mod timed;
 pub mod verb;
