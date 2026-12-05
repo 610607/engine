@@ -7,7 +7,7 @@
 //!
 //! 它**只用**本地化层、引擎层、数据层的通用部分（`data::grammar`）和规则层（`rules`），不碰
 //! 游戏层（`mech`）、客户端和本游戏的内容文件（`tests/layers.rs` 的
-//! `minigame_uses_only_the_reusable_layers` 拦）。自己的内容是下面的 [`CONTENT`]；自己登记的
+//! `small_games_use_only_the_reusable_layers` 拦）。自己的内容是下面的 [`CONTENT`]；自己登记的
 //! 量（[`Qty`]）、事件（[`Happened`]）、动词（[`Step`] 和 [`SPECS`]）、时机（[`When`]）。
 //!
 //! 用到的部件：时钟（`kernel::clock`，[`Timeline`] 实现）、存档信封（`kernel::save`，往返）、
