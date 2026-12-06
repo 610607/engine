@@ -146,6 +146,99 @@ fn is_quiet() -> bool {
     QUIET.with(|q| q.get())
 }
 
+// ---------------------------------------------------------------- hidden names
+//
+// A game may keep some names back until the player has seen the thing work (the home opening
+// keeps tag and reaction names back, #267). While a `hiding` guard is up, a mention of a hidden
+// `kind`/`id` is said in plain words instead (`<kind>.<id>.plain`, else `<kind>.unseen.plain`),
+// unmarked: no chip, no card. Which things are hidden is the caller's business; this layer only
+// sees "kind:id" strings.
+
+thread_local! {
+    static HIDDEN: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The guard of [`hiding`]: puts the previous hidden list back.
+pub struct Hiding(Option<Vec<String>>);
+
+impl Drop for Hiding {
+    fn drop(&mut self) {
+        if let Some(old) = self.0.take() {
+            HIDDEN.with(|h| *h.borrow_mut() = old);
+        }
+    }
+}
+
+/// Hide the names of `hidden` ("kind:id") until the guard drops. An empty list leaves things as
+/// they are (no guard work).
+pub fn hiding(hidden: Vec<String>) -> Hiding {
+    if hidden.is_empty() && HIDDEN.with(|h| h.borrow().is_empty()) {
+        return Hiding(None);
+    }
+    Hiding(Some(
+        HIDDEN.with(|h| std::mem::replace(&mut *h.borrow_mut(), hidden)),
+    ))
+}
+
+/// Whether `kind`/`id`'s name is being kept back.
+pub fn is_hidden(kind: &str, id: &str) -> bool {
+    HIDDEN.with(|h| {
+        let h = h.borrow();
+        !h.is_empty()
+            && h.iter().any(|x| {
+                x.len() == kind.len() + 1 + id.len()
+                    && x.starts_with(kind)
+                    && x[kind.len()..].starts_with(':')
+                    && x.ends_with(id)
+            })
+    })
+}
+
+/// `s` with every bracketed name of a hidden thing (`[name]`, as content descriptions write tag
+/// names) said in plain words instead. Only while a `hiding` guard is up.
+pub fn unhide(s: String) -> String {
+    HIDDEN.with(|h| {
+        let h = h.borrow();
+        if h.is_empty() || !s.contains('[') {
+            return s;
+        }
+        let mut s = s;
+        for k in h.iter() {
+            let Some((kind, id)) = k.split_once(':') else {
+                continue;
+            };
+            let Some(Entry::One(name)) = entry(&format!("{kind}.{id}.name")) else {
+                continue;
+            };
+            let quoted = format!("[{name}]");
+            if !s.contains(&quoted) {
+                continue;
+            }
+            let plain = match entry(&format!("{kind}.{id}.plain"))
+                .or_else(|| entry(&format!("{kind}.unseen.plain")))
+            {
+                Some(Entry::One(p)) => p.clone(),
+                _ => continue,
+            };
+            s = s.replace(&quoted, &plain);
+        }
+        s
+    })
+}
+
+/// The plain words for a hidden `kind`/`id`; `None` when its name is not hidden.
+pub fn hidden_plain(kind: &str, id: &str) -> Option<String> {
+    if !is_hidden(kind, id) {
+        return None;
+    }
+    let own = format!("{kind}.{id}.plain");
+    Some(if has(&own) {
+        tr(&own)
+    } else {
+        tr(&format!("{kind}.unseen.plain"))
+    })
+}
+
 // ---------------------------------------------------------------- mentions (docs/ref-contract.md)
 //
 // A sentence the engine renders may name things (a tag, a tile, an operative). Clients want to
@@ -184,7 +277,13 @@ pub fn refs_on() -> bool {
 
 /// `name` as a mention of the thing `kind`/`id` (marked only inside `with_refs`).
 pub fn mark(kind: &str, id: &str, name: &str) -> String {
-    if !refs_on() || is_quiet() {
+    if is_quiet() {
+        return name.to_string();
+    }
+    if let Some(p) = hidden_plain(kind, id) {
+        return p;
+    }
+    if !refs_on() {
         return name.to_string();
     }
     let name = plain(name);
@@ -278,12 +377,12 @@ pub fn tr(key: &str) -> String {
     if is_quiet() {
         return String::new();
     }
-    match entry(key) {
+    unhide(match entry(key) {
         Some(Entry::One(s)) if s.contains('{') => fill(s, &[]),
         Some(Entry::One(s)) => s.clone(),
         Some(Entry::Many(v)) => v.join(", "),
         None => key.to_string(),
-    }
+    })
 }
 
 /// How many items a list entry (name pool) has. Every locale must have the same count, so the
@@ -310,11 +409,11 @@ pub fn fmt(key: &str, args: &[(&str, &dyn Display)]) -> String {
     if is_quiet() {
         return String::new();
     }
-    match entry(key) {
+    unhide(match entry(key) {
         Some(Entry::One(s)) => fill(s, args),
         Some(Entry::Many(v)) => fill(&v.join(", "), args),
         None => key.to_string(),
-    }
+    })
 }
 
 /// Item `i` of a list entry (wrapping round), or the key itself when no catalog has it.
@@ -468,6 +567,18 @@ impl Text {
             None => fmt(&self.key, &args),
         };
         // A content name kept as its key (`name("doctrine", id)`) is a mention of that entry.
+        if let (None, Some((kind, id))) = (
+            self.item,
+            self.key
+                .strip_suffix(".name")
+                .and_then(|h| h.split_once('.')),
+        ) {
+            if self.args.is_empty() {
+                if let Some(p) = hidden_plain(kind, id) {
+                    return p;
+                }
+            }
+        }
         match (refs_on(), self.item, self.key.strip_suffix(".name")) {
             (true, None, Some(head)) if self.args.is_empty() => match head.split_once('.') {
                 Some((kind, id)) => mark(kind, id, &out),
