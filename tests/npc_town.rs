@@ -11,11 +11,17 @@
 //! 不醒：没有每刻把所有人问一遍的循环，日程表（按时刻、序号排的堆）只放有事的人。
 //!
 //! 存放按列（`kernel::cols`），见闻和兴趣区（`rules::lore`），承诺和优先表（`rules::agenda`）。
+//!
+//! **睡下和醒来**（第六步，`rules::dormant`）：手上没人有事的街区可以睡下：它的人从兴趣区里拿掉
+//! （看不见、碰不到），它下一件事从日程表里拿出来，和格子一起收进摘要。醒来时放回去，睡着期间
+//! 错过的事按摘要规则一口气补上：件数照算，守卫只知道最近的那一件。睡下再醒来、中间没事，局面
+//! 和没睡过逐字节相同。
 
 use idle_engine::kernel::cols::{Col, Row};
 use idle_engine::kernel::geom::Grid;
 use idle_engine::kernel::rng::Rng;
 use idle_engine::rules::agenda::{self, Agenda, Commit, Urgent};
+use idle_engine::rules::dormant::{self, Dormant};
 use idle_engine::rules::lore::{Lore, Zones};
 use idle_engine::rules::react::scene;
 use std::cmp::Reverse;
@@ -85,6 +91,16 @@ struct World {
     incidents: Vec<u32>,
     wakes: u64,
     spent: Spent,
+    /// 睡着的街区（第六步）。
+    dorm: Dormant<u32, Snooze>,
+}
+
+/// 一个睡着的街区收起来的：每个人在哪一格，和它下一件事在日程表里的那一条（时刻、序号原样
+/// 放回去，同一时刻的先后不变）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Snooze {
+    cells: Vec<Option<u16>>,
+    next: Option<(i64, u64)>,
 }
 
 impl World {
@@ -109,6 +125,7 @@ impl World {
             incidents: vec![0; districts as usize],
             wakes: 0,
             spent: Spent::default(),
+            dorm: Dormant::default(),
         };
         for d in 0..districts {
             for k in 0..=PER {
@@ -144,6 +161,59 @@ impl World {
 
     fn guard(&self, d: u32) -> Row {
         Row(d * (PER as u32 + 1))
+    }
+
+    fn rows(&self, d: u32) -> impl Iterator<Item = Row> {
+        let per = PER as u32 + 1;
+        (d * per..(d + 1) * per).map(Row)
+    }
+
+    /// 睡下：手上有人有事的街区不睡（返回 false）。
+    fn sleep(&mut self, t: i64, d: u32) -> bool {
+        if self.dorm.is_asleep(d) || self.rows(d).any(|r| self.agenda.of(r).is_some()) {
+            return false;
+        }
+        let mut next = None;
+        let mut rest = Vec::with_capacity(self.heap.len());
+        for Reverse((at, seq, job)) in std::mem::take(&mut self.heap).into_vec() {
+            if job == Job::Incident(d) {
+                next = Some((at, seq));
+            } else {
+                rest.push(Reverse((at, seq, job)));
+            }
+        }
+        self.heap = BinaryHeap::from(rest);
+        let rows: Vec<Row> = self.rows(d).collect();
+        let cells = rows.iter().map(|&r| self.zones.at(r)).collect();
+        for r in rows {
+            self.zones.put(r, None);
+        }
+        let ok = self.dorm.sleep(d, t, Snooze { cells, next }).is_ok();
+        assert!(ok);
+        true
+    }
+
+    /// 醒来：放回去，睡着期间错过的事按摘要规则补上（件数照算，守卫只知道最近的那一件）。
+    fn wake_district(&mut self, t: i64, d: u32) -> bool {
+        let Some(nap) = self.dorm.wake(d) else {
+            return false;
+        };
+        let rows: Vec<Row> = self.rows(d).collect();
+        for (r, c) in rows.into_iter().zip(nap.summary.cells) {
+            self.zones.put(r, c);
+        }
+        if let Some((at, seq)) = nap.summary.next {
+            let (n, next) = dormant::missed(at, EVERY, t);
+            if n == 0 {
+                self.heap.push(Reverse((at, seq, Job::Incident(d))));
+            } else {
+                self.incidents[d as usize] += n as u32;
+                let fact = d * 1000 + self.incidents[d as usize] % 1000;
+                self.lore.see(self.guard(d), fact, next - EVERY);
+                self.at(next, Job::Incident(d));
+            }
+        }
+        true
     }
 
     fn at(&mut self, t: i64, j: Job) {
@@ -300,6 +370,83 @@ fn a_world_with_no_input_goes_quiet() {
     assert!(quiet_rows.clone().all(|r| w.lore.of(Row(r)).is_empty()));
 }
 
+/// 比较两个世界用：日程表按时刻、序号排好。
+fn snapshot(w: &World) -> impl PartialEq + std::fmt::Debug {
+    let mut heap: Vec<_> = w.heap.iter().map(|Reverse(x)| *x).collect();
+    heap.sort();
+    (
+        (w.wakes, w.seq, w.incidents.clone(), heap),
+        (
+            w.zones.clone(),
+            w.lore.clone(),
+            w.agenda.clone(),
+            w.gen.clone(),
+        ),
+        w.rng.clone(),
+    )
+}
+
+#[test]
+fn sleeping_and_waking_with_nothing_in_between_changes_nothing() {
+    // 两个一样的世界跑到同一刻；一个让所有能睡的街区睡下，十分钟后（中间哪儿都没冒事）醒来；
+    // 再一起跑一天，逐字节相同。
+    let (districts, active) = (20, 6);
+    let mut a = World::new(districts, active, 4);
+    let mut b = World::new(districts, active, 4);
+    let t1 = 5 * EVERY + 100;
+    a.run(t1);
+    b.run(t1);
+    let slept: Vec<u32> = (0..districts).filter(|&d| b.sleep(t1, d)).collect();
+    assert!(
+        slept.iter().filter(|&&d| d < active).count() > 0,
+        "no active district slept"
+    );
+    assert_eq!(b.dorm.len(), slept.len());
+    let t2 = t1 + 600;
+    a.run(t2);
+    b.run(t2);
+    for &d in &slept {
+        assert!(b.wake_district(t2, d));
+    }
+    assert!(b.dorm.is_empty());
+    a.run(t2 + 86_400);
+    b.run(t2 + 86_400);
+    assert_eq!(snapshot(&a), snapshot(&b));
+}
+
+#[test]
+fn a_sleeping_district_catches_up_by_its_summary() {
+    // 睡十小时：醒来时件数和一直醒着的一样，守卫知道最近的那一件，下一件接着原来的节奏。
+    let mut awake = World::new(8, 4, 6);
+    let mut napper = World::new(8, 4, 6);
+    let t1 = 3 * EVERY + 50;
+    awake.run(t1);
+    napper.run(t1);
+    // 等第 2 个街区手上空了再睡。
+    let mut t = t1;
+    while !napper.sleep(t, 2) {
+        t += STEP;
+        awake.run(t);
+        napper.run(t);
+    }
+    let t2 = t + 10 * 3600;
+    awake.run(t2);
+    napper.run(t2);
+    assert!(napper.wake_district(t2, 2));
+    assert_eq!(napper.incidents[2], awake.incidents[2]);
+    let last = 2 * 1000 + napper.incidents[2] % 1000;
+    assert!(napper.lore.knows(napper.guard(2), last).is_some());
+    let next = |w: &World| {
+        w.heap
+            .iter()
+            .find(|Reverse((_, _, j))| *j == Job::Incident(2))
+            .map(|Reverse((at, _, _))| *at)
+    };
+    assert_eq!(next(&napper), next(&awake));
+    // 睡着的那几个钟头里，这个街区没人醒过：醒着的世界叫醒的人更多。
+    assert!(napper.wakes < awake.wakes);
+}
+
 #[test]
 fn the_same_seed_plays_the_same() {
     let run = || {
@@ -322,19 +469,24 @@ fn the_same_seed_plays_the_same() {
 fn cost_follows_the_active_districts() {
     let hours = 24;
     println!(
-        "districts active  wakes  ms/h   clock   see    lore   pick   walk  (ms over {hours} h)"
+        "districts active asleep  wakes  ms/h   clock   see    lore   pick   walk  (ms over {hours} h)"
     );
-    for (districts, active) in [
-        (100u32, 10u32),
-        (300, 10),
-        (1000, 10),
-        (1000, 30),
-        (1000, 100),
+    // 第三个数：开局就睡下的活跃街区（从第 0 个起），睡着的不花算力。
+    for (districts, active, asleep) in [
+        (100u32, 10u32, 0u32),
+        (300, 10, 0),
+        (1000, 10, 0),
+        (1000, 30, 0),
+        (1000, 100, 0),
+        (1000, 100, 90),
     ] {
         // 取三次里最快的一次，压掉机器的抖动。
         let mut best: Option<(Duration, World)> = None;
         for _ in 0..3 {
             let mut w = World::new(districts, active, 1);
+            for d in 0..asleep {
+                assert!(w.sleep(0, d));
+            }
             let t0 = Instant::now();
             w.run(hours * 3600);
             let el = t0.elapsed();
@@ -345,9 +497,10 @@ fn cost_follows_the_active_districts() {
         let (el, w) = best.unwrap();
         let ms = |d: Duration| d.as_secs_f64() * 1000.0;
         println!(
-            "{:9} {:6} {:6} {:6.3} {:6.1} {:6.1} {:6.1} {:6.1} {:6.1}",
+            "{:9} {:6} {:6} {:6} {:6.3} {:6.1} {:6.1} {:6.1} {:6.1} {:6.1}",
             districts,
             w.active,
+            asleep,
             w.wakes,
             ms(el) / hours as f64,
             ms(w.spent.clock),
