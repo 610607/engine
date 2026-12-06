@@ -335,6 +335,7 @@ struct FarmState {
 }
 
 impl Saved for FarmState {
+    const FORMAT: &'static str = "farm-save";
     const VERSION: u32 = 1;
     fn revision(&self) -> u64 {
         self.revision

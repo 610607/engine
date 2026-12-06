@@ -12,10 +12,10 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub const FORMAT: &str = "idle-proto-save";
-
 /// A state the envelope can carry.
 pub trait Saved: Serialize + DeserializeOwned {
+    /// The game's format tag: a save with another tag is someone else's and is refused.
+    const FORMAT: &'static str;
     /// The state's shape version; saves of any other version are refused.
     const VERSION: u32;
     fn revision(&self) -> u64;
@@ -48,7 +48,7 @@ pub fn encode<S: Saved>(state: &S) -> String {
     let value = serde_json::to_value(state).expect("state serialises");
     let body = serde_json::to_string(&value).expect("value serialises");
     let env = Envelope {
-        format: FORMAT.into(),
+        format: S::FORMAT.into(),
         version: S::VERSION,
         revision: state.revision(),
         device: state.device().to_string(),
@@ -73,7 +73,7 @@ pub fn info(json: &str) -> Result<SaveInfo, String> {
 pub fn decode<S: Saved>(json: &str) -> Result<S, String> {
     let env: Envelope =
         serde_json::from_str(json).map_err(|e| t!("err.save.unreadable", err = e))?;
-    if env.format != FORMAT {
+    if env.format != S::FORMAT {
         return Err(t!("err.save.not_ours"));
     }
     if env.version > S::VERSION {

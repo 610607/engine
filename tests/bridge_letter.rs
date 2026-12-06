@@ -1,7 +1,8 @@
 //! 断桥送信（#210）：NPC 不带 AI，只带性格标签、关系和见闻，按行动优先表挑事做，承诺做到底。
 //! 第四个只用可复用层搭的小游戏（`tests/layers.rs` 的 `small_games_use_only_the_reusable_layers`
 //! 拦）：存放按列（`kernel::cols`），见闻和兴趣区（`rules::lore`），承诺和优先表
-//! （`rules::agenda`，挑行走 `rules::react`），图和路（`rules::space`），逐步走（`rules::walk`）。
+//! （`rules::agenda`，挑行走 `rules::react`），图和路（`rules::space`），逐步走（`rules::walk`），
+//! 守卫赶狼是一局回合制（`rules::turns`：守卫和狼轮流咬，狼伤到门槛就跑）。
 //!
 //! 一张九乘五的小图，中间一列是河，桥断了，只有南边一处浅滩（走进去花三刻）。桥东头躺着一个
 //! 伤者，旁边来了一头狼。
@@ -25,6 +26,7 @@ use idle_engine::rules::agenda::{self, Agenda, Commit, Urgent};
 use idle_engine::rules::lore::{How, Lore, Zones};
 use idle_engine::rules::react::scene;
 use idle_engine::rules::space::{self, Graph};
+use idle_engine::rules::turns::{self, Turns};
 use idle_engine::rules::walk::{self, Flow, Walker};
 use std::collections::BTreeMap;
 
@@ -340,6 +342,99 @@ impl Walker<Town> for Step {
     }
 }
 
+/// 守卫赶狼：一局回合制，每回合守卫先砍、狼再咬；狼的血掉到门槛它就跑，守卫倒了狼就留下。
+#[derive(Clone, Debug, PartialEq)]
+struct Duel {
+    guard_hp: i32,
+    guard_atk: i32,
+    wolf_hp: i32,
+    wolf_atk: i32,
+    /// 狼的血掉到这里（含）就跑。
+    flee_at: i32,
+    rounds: u32,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Biter {
+    Guard,
+    Wolf,
+}
+
+impl Duel {
+    fn guard_vs_wolf() -> Duel {
+        Duel {
+            guard_hp: 12,
+            guard_atk: 4,
+            wolf_hp: 10,
+            wolf_atk: 3,
+            flee_at: 4,
+            rounds: 0,
+        }
+    }
+
+    /// 打完：狼跑了是 `true`。
+    fn fight(mut self) -> bool {
+        turns::run(&mut self);
+        self.settled() == Some(true)
+    }
+}
+
+impl Turns for Duel {
+    type Who = Biter;
+    /// 狼跑了是 `true`，守卫倒了是 `false`。
+    type End = bool;
+
+    fn segments(&self) -> usize {
+        1
+    }
+
+    fn rounds(&self) -> u32 {
+        6
+    }
+
+    fn open_segment(&mut self, _: usize) {}
+
+    fn open_round(&mut self, _: usize, _: u32) {
+        self.rounds += 1;
+    }
+
+    fn settled(&self) -> Option<bool> {
+        if self.wolf_hp <= self.flee_at {
+            Some(true)
+        } else if self.guard_hp <= 0 {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    fn order(&mut self) -> Vec<Biter> {
+        vec![Biter::Guard, Biter::Wolf]
+    }
+
+    fn attached(&self, _: Biter) -> Vec<Biter> {
+        Vec::new()
+    }
+
+    fn may_go(&self, _: Biter) -> bool {
+        true
+    }
+
+    fn turn(&mut self, who: Biter, _: Option<Biter>) -> turns::Flow {
+        match who {
+            Biter::Guard => self.wolf_hp -= self.guard_atk,
+            Biter::Wolf => self.guard_hp -= self.wolf_atk,
+        }
+        turns::Flow::Go
+    }
+
+    fn close_round(&mut self, _: usize, _: u32) {}
+
+    fn close_segment(&mut self, _: usize, _: Option<bool>) -> turns::Flow {
+        turns::Flow::Go
+    }
+}
+
 /// 到了：做那件事。
 fn arrive(w: &mut Town, t: i64, who: usize, c: Commit<Act, usize>) {
     let cause = w.took_at.get(&who).copied();
@@ -347,7 +442,7 @@ fn arrive(w: &mut Town, t: i64, who: usize, c: Commit<Act, usize>) {
     w.learn(t, who, Fact::Did(c.act), None, Some(e));
     if c.act == Act::Rescue {
         if let Some(wc) = w.wolf {
-            if GRID.manhattan(wc, w.cell_of(who)) <= 2 {
+            if GRID.manhattan(wc, w.cell_of(who)) <= 2 && Duel::guard_vs_wolf().fight() {
                 w.wolf = None;
                 w.note(t, who, What::WolfLeft, Some(e));
             }
@@ -606,4 +701,19 @@ fn the_same_seed_plays_the_same() {
     for change in [Change::None, Change::Shout, Change::DeafGuard] {
         assert_eq!(play(change), play(change));
     }
+}
+
+#[test]
+fn the_guard_drives_the_wolf_off_in_two_rounds() {
+    let mut d = Duel::guard_vs_wolf();
+    assert_eq!(turns::run(&mut d), turns::Beat::Done);
+    // 第一回合砍 4（狼 10 → 6），狼咬 3（守卫 12 → 9）；第二回合再砍 4，狼 2，跑了，不再咬。
+    assert_eq!((d.rounds, d.wolf_hp, d.guard_hp), (2, 2, 9));
+    // 守卫太弱：狼留下。
+    let weak = Duel {
+        guard_hp: 3,
+        guard_atk: 1,
+        ..Duel::guard_vs_wolf()
+    };
+    assert!(!weak.fight());
 }

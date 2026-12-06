@@ -10,13 +10,13 @@ pub const HOUR: i64 = 3600;
 
 /// What the clock needs from a game state.
 pub trait Timeline {
-    /// Facts fixed for one instant, computed once before it (e.g. which tiles are on the border).
+    /// Facts fixed for one instant, computed once before it (e.g. which places sit on an edge).
     type Frame;
     fn now(&self) -> i64;
     fn set_now(&mut self, t: i64);
     /// False while nothing runs (between cycles): time still passes.
     fn running(&self) -> bool;
-    /// Once per [`advance`], before the loop (e.g. idle squads leave right away).
+    /// Once per [`advance`], before the loop (e.g. whoever is idle sets off right away).
     fn begin(&mut self);
     fn frame(&self) -> Self::Frame;
     /// The next instant after `now()` when something happens.

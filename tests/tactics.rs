@@ -6,14 +6,16 @@
 //! 中箭掉的血到了门槛，步兵被定身，余下的路不走了。
 //!
 //! 用到的部件：棋盘几何（`kernel::geom`）、空间（`rules::space`：可达格、最短路）、移动
-//! （`rules::walk`：逐步走、没人插手时一口气算完、两者一致的核对）。战斗结算是这里自己写的一箭
-//! （命中、伤害、定身）；战斗层还在游戏层里（#206），切出来以后换成它。
+//! （`rules::walk`：逐步走、没人插手时一口气算完、两者一致的核对）、回合制（`rules::turns`：
+//! 几回合里步兵走、弓手射，每回合开头弓手重新上箭、定身解开）。一箭的结算（命中、伤害、
+//! 定身）是这里自己写的。
 //!
 //! 界城那边“同一张图上首趟预演不变”由 `tests/first_trip.rs` 和参考轨迹管：寻路和一趟的走法
 //! 换成这两个模块以后，它们逐字节一致。
 
 use idle_engine::kernel::geom::Grid;
 use idle_engine::rules::space::{self, Graph};
+use idle_engine::rules::turns::{self, Beat, Turns};
 use idle_engine::rules::walk::{self, Flow, Leap, Walker};
 
 const GRID: Grid = Grid { w: 5, h: 5 };
@@ -274,4 +276,123 @@ fn leaping_matches_walking_when_nobody_watches() {
         }
     }
     assert!(checked > 100, "only {checked} quiet paths");
+}
+
+/// 几回合的推进：每回合开头弓手上箭、步兵的定身解开；先步兵走（这一回合四点移动力能走到哪
+/// 算到哪，进射程照样挨箭），再弓手对射程里的步兵放还剩的那一箭。步兵到了 `goal` 或倒下，这一
+/// 局了结。
+struct March {
+    map: Map,
+    goal: usize,
+    foot: Footman,
+    field: Field,
+    /// 每回合走了几格。
+    steps: Vec<usize>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Side {
+    Foot,
+    Archer,
+}
+
+impl Turns for March {
+    type Who = Side;
+    /// 到了是 `true`，倒下是 `false`。
+    type End = bool;
+
+    fn segments(&self) -> usize {
+        1
+    }
+
+    fn rounds(&self) -> u32 {
+        5
+    }
+
+    fn open_segment(&mut self, _: usize) {}
+
+    fn open_round(&mut self, _: usize, _: u32) {
+        self.field.archer.ready = true;
+        self.foot.pinned = false;
+    }
+
+    fn settled(&self) -> Option<bool> {
+        if self.foot.hp <= 0 {
+            Some(false)
+        } else if self.foot.at == self.goal {
+            Some(true)
+        } else {
+            None
+        }
+    }
+
+    fn order(&mut self) -> Vec<Side> {
+        vec![Side::Foot, Side::Archer]
+    }
+
+    fn attached(&self, _: Side) -> Vec<Side> {
+        Vec::new()
+    }
+
+    fn may_go(&self, _: Side) -> bool {
+        true
+    }
+
+    fn turn(&mut self, who: Side, _: Option<Side>) -> turns::Flow {
+        match who {
+            Side::Foot => {
+                let way = path_to(&self.map, self.foot.at, self.goal);
+                // 这一回合的四点移动力够走到哪。
+                let mut left = 4;
+                let n = way
+                    .iter()
+                    .take_while(|&&v| {
+                        left -= self.map.enter(v).unwrap() as i32;
+                        left >= 0
+                    })
+                    .count();
+                let done = walk::advance(&mut self.foot, &mut self.field, &way[..n]);
+                self.steps.push(done);
+            }
+            Side::Archer => {
+                let v = self.foot.at;
+                if self.field.watches(v) {
+                    self.field.shoot(&mut self.foot, v);
+                }
+            }
+        }
+        turns::Flow::Go
+    }
+
+    fn close_round(&mut self, _: usize, _: u32) {}
+
+    fn close_segment(&mut self, _: usize, _: Option<bool>) -> turns::Flow {
+        turns::Flow::Go
+    }
+}
+
+#[test]
+fn the_footman_takes_the_bridgehead_over_rounds() {
+    let mut m = March {
+        map: Map { blocked: vec![] },
+        goal: at(3, 1),
+        foot: footman(),
+        field: field(1, 3),
+        steps: Vec::new(),
+    };
+    assert_eq!(turns::run(&mut m), Beat::Done);
+    assert_eq!(m.settled(), Some(true), "{:?}", m.field.log);
+    assert!(
+        m.steps.len() >= 2,
+        "it took more than one round: {:?}",
+        m.steps
+    );
+    // 一回合最多一箭：箭数不超过回合数。
+    let shots = m.field.log.iter().filter(|l| l.starts_with("shot")).count();
+    assert!(shots >= 1 && shots <= m.steps.len(), "{:?}", m.field.log);
+    // 第一回合走三格到桥头（林子那一格要两点，不够），弓手在自己的回合射一箭 3 - 1 = 2；第二
+    // 回合走进林子。
+    assert_eq!(m.steps, vec![3, 1]);
+    assert_eq!(m.field.log, vec![format!("shot at {} for 2", at(3, 2))]);
+    assert_eq!(m.foot.hp, 8);
 }

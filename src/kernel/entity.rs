@@ -21,12 +21,6 @@ impl PartialEq<u32> for EntityId {
 
 /// First number of the high range ([`Store::alloc_high`]).
 pub const HIGH: u32 = 1 << 30;
-/// Board tiles are numbered `TILE_BASE + board index`, so number order is board order.
-pub const TILE_BASE: u32 = 1 << 28;
-/// Districts are numbered `DISTRICT_BASE + district index`.
-pub const DISTRICT_BASE: u32 = 1 << 29;
-/// Factions are numbered from here (one today: the player's).
-pub const FACTION_BASE: u32 = 3 << 28;
 
 /// A container's number: its place in the store's container table.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -54,11 +48,11 @@ pub enum Shape {
     Rows(u16),
 }
 
-/// Something entities can be in: a squad's lineup, the bench, a slot on a tile…
+/// Something entities can be in: a group's line, a shelf, a slot on a place…
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Container {
     pub id: ContainerId,
-    /// The entity it hangs on (a squad's lineup hangs on the squad); none for a shared one.
+    /// The entity it hangs on (a group's line hangs on the group); none for a shared one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<EntityId>,
     /// What it is for, as a number the rules above the store give meaning to (a lineup, an
@@ -102,7 +96,7 @@ impl<S> Entity<S> {
 }
 
 /// Who is in one container, as (slot or 0, number), sorted. The first few sit in the struct
-/// itself: most containers hold one or two things (a tile's building, an operative's item), and
+/// itself: most containers hold one or two things (a place's building, a person's item), and
 /// the game copies its whole state often, so those must not each cost an allocation.
 #[derive(Clone, Debug, Default)]
 struct Members {
@@ -169,7 +163,7 @@ pub struct Store<S: Clone> {
     #[serde(skip_serializing)]
     ids: Vec<u32>,
     /// Where each number band (`id >> BAND_BITS`) starts in `ids`. A band numbered densely from
-    /// its base (board tiles, districts) is then found without searching.
+    /// its base (all of a game's places, say) is then found without searching.
     #[serde(skip_serializing)]
     starts: [u32; BANDS + 1],
     /// Who is in each container, as (slot or 0, number), sorted. Rebuilt from the entities' `at`
@@ -178,10 +172,16 @@ pub struct Store<S: Clone> {
     inside: Vec<Members>,
 }
 
-/// Numbers are grouped in bands of `1 << BAND_BITS`; `TILE_BASE`, `DISTRICT_BASE` and `HIGH` each
-/// start one.
+/// Numbers are grouped in bands of `1 << BAND_BITS`; `HIGH` starts one, and a game numbers its own
+/// kinds of thing from the others (this game: `mech::query::TILE_BASE` and its neighbours).
 const BAND_BITS: u32 = 28;
 const BANDS: usize = 1 << (32 - BAND_BITS);
+
+/// The first number of band `k` (`HIGH` is band 4): a game numbers a kind of thing of its own from
+/// one, densely, so the store finds it without searching.
+pub const fn band(k: u32) -> u32 {
+    k << BAND_BITS
+}
 
 fn band_starts(ids: &[u32]) -> [u32; BANDS + 1] {
     let mut starts = [0u32; BANDS + 1];
@@ -256,7 +256,7 @@ impl<S: Clone> Store<S> {
         let (lo, hi) = (self.starts[band] as usize, self.starts[band + 1] as usize);
         // Numbers in a band are distinct and at least its base, so number `base + k` sits at
         // place `k` or, when some before it are gone, a little to the left. A band numbered
-        // densely from its base (board tiles, districts) is found here at once.
+        // densely from its base (all of a game's places, say) is found here at once.
         let guess = lo + (id.0 & ((1 << BAND_BITS) - 1)) as usize;
         if guess < hi && self.ids[guess] == id.0 {
             return Ok(guess);
@@ -484,6 +484,9 @@ impl<S: Clone> Store<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Two bands of the test's own, as a game would number its tiles and districts.
+    const TILE_BASE: u32 = 1 << 28;
+    const DISTRICT_BASE: u32 = 1 << 29;
 
     #[test]
     fn writing_a_store_borrows_the_entity_state() {
