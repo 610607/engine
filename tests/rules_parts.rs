@@ -9,6 +9,7 @@
 //! - 站位：这一格有谁、附近有谁和逐个比的答案相同；一格站几人的上限守得住。
 //! - 日程：按（时刻、放进去的先后）取；整批拿出再放回不变；错过几次和逐次数的一样。
 //! - 点数和限次、阵营、角色（看见、碰面、挑事）。
+//! - 存续：去掉的正好是条件不成立的，跟着宿主的随宿主一起去掉。
 
 use idle_engine::kernel::cols::Row;
 use idle_engine::kernel::geom::{Grid, Metric};
@@ -16,6 +17,7 @@ use idle_engine::kernel::rng::Rng;
 use idle_engine::rules::actor::{self, Cast, Life};
 use idle_engine::rules::agenda::Commit;
 use idle_engine::rules::contest::{Limit, Points};
+use idle_engine::rules::lasts::{self, Lasts};
 use idle_engine::rules::sched::{self, Schedule};
 use idle_engine::rules::sides::{self, Join, Relation, Seen, Stance};
 use idle_engine::rules::space::floor::{Floor, Steps};
@@ -540,6 +542,61 @@ fn actors_tell_what_they_know_and_take_up_by_urgency() {
     for &r in &rows {
         if let Some(h) = w.cast.lore.knows(r, 0) {
             assert_eq!(h.from, None);
+        }
+    }
+}
+
+#[test]
+fn lasts_take_away_exactly_what_no_longer_holds() {
+    let mut rng = Rng::new(41);
+    for _ in 0..300 {
+        let n = 1 + rng.below(12) as usize;
+        let now = rng.below(10);
+        let boxes = 3;
+        let table: Vec<Lasts> = (0..n)
+            .map(|_| match rng.below(4) {
+                0 => Lasts::Always,
+                1 => Lasts::Until(rng.below(10)),
+                2 => Lasts::WithHost(rng.below(n as u32 + 1)),
+                _ => Lasts::WhileIn(rng.below(boxes)),
+            })
+            .collect();
+        let gone0: Vec<bool> = (0..n).map(|_| rng.below(5) == 0).collect();
+        let held: Vec<u32> = (0..n).map(|_| rng.below(boxes)).collect();
+        let out = lasts::expired(&table, now, |i| gone0[i], |i, c| held[i] == c);
+        // 笨办法：反复逐行判，直到不再变。
+        let mut gone = gone0.clone();
+        let mut taken = vec![false; n];
+        loop {
+            let mut fresh = false;
+            for i in 0..n {
+                if gone[i] {
+                    continue;
+                }
+                let keep = match table[i] {
+                    Lasts::Always => true,
+                    Lasts::Until(t) => now <= t,
+                    Lasts::WithHost(h) => (h as usize) < n && !gone[h as usize],
+                    Lasts::WhileIn(c) => held[i] == c,
+                };
+                if !keep {
+                    gone[i] = true;
+                    taken[i] = true;
+                    fresh = true;
+                }
+            }
+            if !fresh {
+                break;
+            }
+        }
+        let want: Vec<usize> = (0..n).filter(|&i| taken[i]).collect();
+        assert_eq!(
+            out, want,
+            "{table:?} now {now} gone {gone0:?} held {held:?}"
+        );
+        // 一直在的从不去掉；本来就不在的不重复去掉。
+        for &i in &out {
+            assert!(!table[i].is_always() && !gone0[i]);
         }
     }
 }
