@@ -58,6 +58,15 @@ impl<F: Copy + Eq> Lore<F> {
         self.known.push()
     }
 
+    /// 有几个人。
+    pub fn len(&self) -> usize {
+        self.known.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.known.is_empty()
+    }
+
     /// `who` 知道的，按知道的先后。
     pub fn of(&self, who: Row) -> &[Heard<F>] {
         self.known.get(who)

@@ -8,7 +8,8 @@
 //!
 //! 这里给的是：
 //!
-//! - [`Cast`]：一张按列存的角色表，三列行号对齐（站位、见闻、承诺），加一个人三列一起加。
+//! - [`Cast`]：一张按列存的角色表，三列行号对齐（站位、见闻、承诺），加一个人三列一起加；
+//!   站位可选（[`Cast::unplaced`]：没有图的游戏不带）。
 //! - [`Life`]：游戏实现的几件事——这件事往不往外说、新知道一件事时记什么（日志、因果）、优先表
 //!   怎么挑、接下一件事时做什么。
 //! - 圈上的三步：[`see`]（看见一件事，新的就叫醒他）、[`meet`]（两人碰面互相说，返回被叫醒的）、
@@ -23,11 +24,13 @@ use crate::kernel::geom::Grid;
 use crate::rules::agenda::{Agenda, Commit};
 use crate::rules::lore::Lore;
 use crate::rules::space::zones::Zones;
+use serde::{Deserialize, Serialize};
 
-/// 角色表：站位、见闻、承诺三列，行号对齐。
-#[derive(Clone, Debug)]
+/// 角色表：站位、见闻、承诺三列，行号对齐。站位可选：没有图的游戏（卡牌、纯文字）不带站位，
+/// 谁在哪由游戏自己的容器管，碰面也由游戏决定。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cast<F, A, W> {
-    pub zones: Zones,
+    pub zones: Option<Zones>,
     pub lore: Lore<F>,
     pub agenda: Agenda<A, W>,
 }
@@ -36,23 +39,59 @@ impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
     /// 一张 `grid` 的图，附近有谁按边长 `side` 分区查，每人最多记 `cap` 条见闻。
     pub fn new(grid: Grid, side: i32, cap: usize) -> Self {
         Cast {
-            zones: Zones::new(grid, side),
+            zones: Some(Zones::new(grid, side)),
+            ..Cast::unplaced(cap)
+        }
+    }
+
+    /// 不带站位的角色表（没有图），每人最多记 `cap` 条见闻。
+    pub fn unplaced(cap: usize) -> Self {
+        Cast {
+            zones: None,
             lore: Lore::new(cap),
             agenda: Agenda::default(),
         }
     }
 
-    /// 加一个人，站在 `cell`（`None`：不在图上），返回他的行号。
+    pub fn len(&self) -> usize {
+        self.lore.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// 加一个人，站在 `cell`（`None`：不在图上；没有站位的表只能是 `None`），返回他的行号。
     pub fn push(&mut self, cell: Option<u16>) -> Row {
-        let r = self.zones.push();
-        assert_eq!(self.lore.push(), r, "the cast's columns are out of step");
+        let r = self.lore.push();
         assert_eq!(self.agenda.push(), r, "the cast's columns are out of step");
-        self.zones.put(r, cell);
+        match &mut self.zones {
+            Some(z) => {
+                assert_eq!(z.push(), r, "the cast's columns are out of step");
+                z.put(r, cell);
+            }
+            None => assert!(cell.is_none(), "this cast has no map"),
+        }
         r
     }
 
     pub fn at(&self, who: Row) -> Option<u16> {
-        self.zones.at(who)
+        self.zones.as_ref().and_then(|z| z.at(who))
+    }
+
+    /// 把 `who` 挪到 `cell`（`None`：离开图）。没有站位的表只能是 `None`。
+    pub fn put(&mut self, who: Row, cell: Option<u16>) {
+        match &mut self.zones {
+            Some(z) => z.put(who, cell),
+            None => assert!(cell.is_none(), "this cast has no map"),
+        }
+    }
+
+    /// 离 `cell` 不超过 `radius` 的人（没有站位的表没有人）。
+    pub fn near(&self, cell: u16, radius: i32) -> Vec<Row> {
+        self.zones
+            .as_ref()
+            .map_or_else(Vec::new, |z| z.near(cell, radius))
     }
 
     pub fn knows(&self, who: Row, fact: F) -> bool {

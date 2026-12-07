@@ -170,9 +170,9 @@ impl World {
             .first()
             .map(|&(at, seq, _)| (at, seq));
         let rows: Vec<Row> = self.rows(d).collect();
-        let cells = rows.iter().map(|&r| self.cast.zones.at(r)).collect();
+        let cells = rows.iter().map(|&r| self.cast.at(r)).collect();
         for r in rows {
-            self.cast.zones.put(r, None);
+            self.cast.put(r, None);
         }
         let ok = self.dorm.sleep(d, t, Snooze { cells, next }).is_ok();
         assert!(ok);
@@ -186,7 +186,7 @@ impl World {
         };
         let rows: Vec<Row> = self.rows(d).collect();
         for (r, c) in rows.into_iter().zip(nap.summary.cells) {
-            self.cast.zones.put(r, c);
+            self.cast.put(r, c);
         }
         if let Some((at, seq)) = nap.summary.next {
             let (n, next) = sched::missed(at, EVERY, t);
@@ -237,7 +237,7 @@ impl World {
             .unwrap();
         self.incidents[d as usize] += 1;
         let fact = d * 1000 + self.incidents[d as usize] % 1000;
-        let seen = self.cast.zones.near(cell, RADIUS);
+        let seen = self.cast.near(cell, RADIUS);
         self.spent.see += t0.elapsed();
         let t1 = Instant::now();
         let new: Vec<Row> = seen
@@ -259,7 +259,7 @@ impl World {
             return;
         };
         let t0 = Instant::now();
-        let here = self.cast.zones.at(who).unwrap();
+        let here = self.cast.at(who).unwrap();
         let goal = self.gate(c.target);
         let (x, y) = self.grid.xy(here);
         let (gx, gy) = self.grid.xy(goal);
@@ -269,7 +269,7 @@ impl World {
             self.grid.idx(x, y + (gy - y).signum())
         }
         .unwrap();
-        self.cast.zones.put(who, Some(next));
+        self.cast.put(who, Some(next));
         self.spent.walk += t0.elapsed();
         if next == goal {
             // 到了守卫身边：把见闻告诉他，做完。
@@ -282,7 +282,7 @@ impl World {
         }
         // 同一格的人交换见闻。
         let t1 = Instant::now();
-        let met: Vec<Row> = self.cast.zones.near(next, 0);
+        let met: Vec<Row> = self.cast.near(next, 0);
         let mut woke = Vec::new();
         for o in met {
             if o != who {

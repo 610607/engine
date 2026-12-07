@@ -369,7 +369,7 @@ struct Step {
 impl Walker<Town> for Step {
     fn enter(&mut self, w: &mut Town, to: usize) -> Flow {
         let r = Row(self.who as u32);
-        w.cast.zones.put(r, Some(to as u16));
+        w.cast.put(r, Some(to as u16));
         w.ready.set(r, self.t + cost(to as u16).unwrap() as i64);
         Flow::Halt
     }
@@ -511,13 +511,13 @@ fn tick(w: &mut Town, t: i64) {
     if t == 0 {
         w.wolf = Some(at(5, 1));
         let e = w.note(t, VICTIM, What::WolfCame, None);
-        for r in w.cast.zones.near(at(5, 1), 3) {
+        for r in w.cast.near(at(5, 1), 3) {
             sees.push((r.0 as usize, Fact::Wolf, Some(e)));
         }
     }
     if t == 1 && w.change == Change::Shout {
         let e = w.note(t, VICTIM, What::Shout, None);
-        for r in w.cast.zones.near(at(5, 2), 3) {
+        for r in w.cast.near(at(5, 2), 3) {
             sees.push((r.0 as usize, Fact::Name, Some(e)));
         }
     }

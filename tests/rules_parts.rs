@@ -600,3 +600,49 @@ fn lasts_take_away_exactly_what_no_longer_holds() {
         }
     }
 }
+
+#[test]
+fn actors_without_a_map_hear_and_choose_the_same() {
+    // 同一串看见、碰面、挑事，带站位和不带站位的角色表记下的见闻和承诺一样（站位只管谁在哪）。
+    let mut rng = Rng::new(97);
+    let g = Grid { w: 6, h: 6 };
+    let mut placed = Crowd {
+        cast: Cast::new(g, 3, 64),
+        noted: Vec::new(),
+    };
+    let mut bare = Crowd {
+        cast: Cast::unplaced(64),
+        noted: Vec::new(),
+    };
+    let rows: Vec<Row> = (0..6)
+        .map(|i| {
+            let r = placed.cast.push(Some(i * 5));
+            assert_eq!(bare.cast.push(None), r);
+            r
+        })
+        .collect();
+    assert_eq!(bare.cast.len(), rows.len());
+    assert!(bare.cast.near(0, 9).is_empty() && bare.cast.at(rows[0]).is_none());
+    for t in 0..80i64 {
+        let a = rows[rng.below(6) as usize];
+        let b = rows[rng.below(6) as usize];
+        let fact = rng.below(5) as u8;
+        match rng.below(3) {
+            0 => assert_eq!(
+                actor::see(&mut placed, t, a, fact),
+                actor::see(&mut bare, t, a, fact)
+            ),
+            1 if a != b => assert_eq!(
+                actor::meet(&mut placed, t, a, b),
+                actor::meet(&mut bare, t, a, b)
+            ),
+            _ => assert_eq!(
+                actor::rethink(&mut placed, t, a),
+                actor::rethink(&mut bare, t, a)
+            ),
+        }
+    }
+    assert_eq!(placed.noted, bare.noted);
+    assert_eq!(placed.cast.lore, bare.cast.lore);
+    assert_eq!(placed.cast.agenda, bare.cast.agenda);
+}
