@@ -4,6 +4,14 @@
 //!
 //! 战斗（`mech::battle`：行动点、被动点）和集市小游戏（`tests/market.rs`：出价的行动点、激将的
 //! 被动点、一局一次的谈判技能）用的是同一套。不认识任何一个游戏。
+//!
+//! 可选的两件（卡牌这类游戏要的，别的游戏也能用）：
+//!
+//! - [`Pools`]：按名字的一组点数（费用、魔力、体力、金钱……），每种自己的补法（补满、每轮加几、
+//!   不补）；一次付好几种，要么全付要么不付。
+//! - [`Chain`]：连锁。发动一件事以后，各方轮流可以响应（加一环），都不响应了再结算；每结算一环之前
+//!   各方还能再响应。结算顺序可选：后加的先结算、先加的先结算，或游戏自己排（比如按速度）。限次照
+//!   [`Limit`] 算，由游戏在响应时问。
 
 /// 一种点数：现在几点、补满是几点。花之前先问够不够（[`Points::can`]）；有的效果能让它暂时
 /// 超过上限（多给一次行动），补满时回到上限。
@@ -104,6 +112,208 @@ impl<K: PartialEq> Limit<K> {
     /// 新的一段（一轮开头清掉一轮一次的）。
     pub fn clear(&mut self) {
         self.used.clear();
+    }
+}
+
+/// 一种点数怎么补（每轮开头）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Refill {
+    /// 补满。
+    #[default]
+    Full,
+    /// 加几点，不超过上限。
+    Add(i32),
+    /// 不补。
+    Keep,
+}
+
+/// 按名字的一组点数。`K` 是游戏的（费用、魔力……）。按加进来的先后存。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pools<K> {
+    pools: Vec<(K, Points, Refill)>,
+}
+
+impl<K> Default for Pools<K> {
+    fn default() -> Self {
+        Pools { pools: Vec::new() }
+    }
+}
+
+impl<K: Copy + PartialEq> Pools<K> {
+    /// 加一种（已经有的换成新的）。
+    pub fn set(&mut self, k: K, p: Points, refill: Refill) {
+        match self.pools.iter_mut().find(|(x, _, _)| *x == k) {
+            Some(slot) => *slot = (k, p, refill),
+            None => self.pools.push((k, p, refill)),
+        }
+    }
+
+    /// 这一种（没有的是 `None`）。
+    pub fn get(&self, k: K) -> Option<Points> {
+        self.pools
+            .iter()
+            .find(|(x, _, _)| *x == k)
+            .map(|&(_, p, _)| p)
+    }
+
+    pub fn get_mut(&mut self, k: K) -> Option<&mut Points> {
+        self.pools
+            .iter_mut()
+            .find(|(x, _, _)| *x == k)
+            .map(|(_, p, _)| p)
+    }
+
+    /// 每轮开头：每种按自己的补法补。
+    pub fn refill(&mut self) {
+        for (_, p, r) in &mut self.pools {
+            match *r {
+                Refill::Full => p.fill(),
+                Refill::Add(n) => p.now = (p.now + n).min(p.max).max(p.now),
+                Refill::Keep => {}
+            }
+        }
+    }
+
+    /// 付不付得起这一串（同一种写两次的加起来算；没有的那种付不起）。
+    pub fn can_pay(&self, cost: &[(K, i32)]) -> bool {
+        cost.iter().all(|&(k, _)| {
+            let need: i32 = cost.iter().filter(|(x, _)| *x == k).map(|&(_, n)| n).sum();
+            self.get(k).is_some_and(|p| p.can(need))
+        })
+    }
+
+    /// 付得起就全付并返回 `true`，付不起一点不动。
+    pub fn pay(&mut self, cost: &[(K, i32)]) -> bool {
+        if !self.can_pay(cost) {
+            return false;
+        }
+        for &(k, n) in cost {
+            if let Some(p) = self.get_mut(k) {
+                p.spend(n);
+            }
+        }
+        true
+    }
+
+    /// 每种，按加进来的先后。
+    pub fn iter(&self) -> impl Iterator<Item = (K, Points)> + '_ {
+        self.pools.iter().map(|&(k, p, _)| (k, p))
+    }
+}
+
+/// 连锁里的结算顺序。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Resolve {
+    /// 后加的先结算（卡牌的连锁）。
+    #[default]
+    LastFirst,
+    /// 先加的先结算（排队）。
+    FirstFirst,
+    /// 游戏排：[`Links::rank`] 大的先结算，一样大的先加的先。
+    Ranked,
+}
+
+/// 游戏给的：一条连锁里谁能响应、怎么排、结算时做什么。`L` 是一环（谁发动了什么、对着谁）。
+pub trait Links<L> {
+    /// 有几方能响应（轮流问，从 0 开始）。
+    fn sides(&self) -> usize;
+    /// 问第 `side` 方要不要响应：加一环就返回它（限次、费用由游戏在这里判和扣）。
+    fn respond(&mut self, side: usize, chain: &[L]) -> Option<L>;
+    /// `Resolve::Ranked` 时一环的先后（大的先）。
+    fn rank(&self, _link: &L) -> i64 {
+        0
+    }
+    /// 结算这一环。
+    fn resolve(&mut self, link: L);
+}
+
+/// 一条连锁：还没结算的环，按加进来的先后。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chain<L> {
+    links: Vec<L>,
+    order: Resolve,
+}
+
+impl<L> Chain<L> {
+    pub fn new(order: Resolve) -> Self {
+        Chain {
+            links: Vec::new(),
+            order,
+        }
+    }
+
+    pub fn push(&mut self, link: L) {
+        self.links.push(link);
+    }
+
+    pub fn len(&self) -> usize {
+        self.links.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.links.is_empty()
+    }
+
+    /// 还没结算的环，按加进来的先后。
+    pub fn links(&self) -> &[L] {
+        &self.links
+    }
+
+    /// 取出下一个要结算的（`rank` 只在 `Resolve::Ranked` 时问）。
+    pub fn next(&mut self, rank: impl Fn(&L) -> i64) -> Option<L> {
+        if self.links.is_empty() {
+            return None;
+        }
+        let i = match self.order {
+            Resolve::LastFirst => self.links.len() - 1,
+            Resolve::FirstFirst => 0,
+            Resolve::Ranked => {
+                let mut best = 0;
+                for i in 1..self.links.len() {
+                    if rank(&self.links[i]) > rank(&self.links[best]) {
+                        best = i;
+                    }
+                }
+                best
+            }
+        };
+        Some(self.links.remove(i))
+    }
+
+    /// 响应的一轮：从 `first` 方起轮流问，有人加一环就从下一方接着问，所有方都连着不响应为止。
+    /// 返回这一轮加了几环。
+    pub fn window(&mut self, game: &mut impl Links<L>, first: usize) -> usize {
+        let n = game.sides();
+        if n == 0 {
+            return 0;
+        }
+        let (mut who, mut passed, mut added) = (first % n, 0, 0);
+        while passed < n {
+            match game.respond(who, &self.links) {
+                Some(l) => {
+                    self.links.push(l);
+                    added += 1;
+                    passed = 0;
+                }
+                None => passed += 1,
+            }
+            who = (who + 1) % n;
+        }
+        added
+    }
+
+    /// 从这一环起跑完整条连锁：先响应一轮，然后每结算一环之前各方都能再响应。`first` 是先被问的
+    /// 一方（通常是发动那一方的下一方）。返回结算的环数。
+    pub fn run(&mut self, game: &mut impl Links<L>, first: usize) -> usize {
+        let mut done = 0;
+        loop {
+            self.window(game, first);
+            let Some(l) = self.next(|l| game.rank(l)) else {
+                return done;
+            };
+            game.resolve(l);
+            done += 1;
+        }
     }
 }
 

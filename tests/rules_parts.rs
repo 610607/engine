@@ -8,7 +8,8 @@
 //! - 范围形状：不含出手的格、按编号排、不重复；一圈、周围、爆炸、直线、扇形之间的包含关系。
 //! - 站位：这一格有谁、附近有谁和逐个比的答案相同；一格站几人的上限守得住。
 //! - 日程：按（时刻、放进去的先后）取；整批拿出再放回不变；错过几次和逐次数的一样。
-//! - 点数和限次、阵营、角色（看见、碰面、挑事）。
+//! - 点数和限次、按名字的一组点数（全付或不付）、连锁（每一环都按选的顺序结算，限次照算）；
+//!   阵营、角色（看见、碰面、挑事）。
 //! - 存续：去掉的正好是条件不成立的，跟着宿主的随宿主一起去掉。
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 
@@ -17,7 +18,7 @@ use idle_engine::kernel::geom::{Grid, Metric};
 use idle_engine::kernel::rng::Rng;
 use idle_engine::rules::actor::{self, Cast, Life};
 use idle_engine::rules::agenda::Commit;
-use idle_engine::rules::contest::{Limit, Points};
+use idle_engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
 use idle_engine::rules::lasts::{self, Lasts};
 use idle_engine::rules::reveal::{self, Face, Sight};
 use idle_engine::rules::sched::{self, Schedule};
@@ -702,5 +703,128 @@ fn face_down_shows_only_the_cover_until_known() {
         let mut it = tags.iter();
         assert!(up.iter().all(|t| it.any(|x| x == t)));
         assert_eq!(Face::Up.flip().flip(), Face::Up);
+    }
+}
+
+#[test]
+fn pools_pay_all_or_nothing_and_refill_their_own_way() {
+    let mut rng = Rng::new(71);
+    let refills = [Refill::Full, Refill::Add(1), Refill::Keep];
+    for _ in 0..300 {
+        let mut p: Pools<u8> = Pools::default();
+        let how: Vec<Refill> = (0..3).map(|_| refills[rng.below(3) as usize]).collect();
+        for k in 0..3u8 {
+            p.set(k, Points::full(rng.below(5) as i32), how[k as usize]);
+        }
+        let before = p.clone();
+        // 第 3 种没有，写到它就付不起。
+        let cost: Vec<(u8, i32)> = (0..rng.below(4))
+            .map(|_| (rng.below(4) as u8, rng.below(3) as i32))
+            .collect();
+        let need = |k: u8| -> i32 { cost.iter().filter(|(x, _)| *x == k).map(|&(_, n)| n).sum() };
+        let ok = cost
+            .iter()
+            .all(|&(k, _)| p.get(k).is_some_and(|q| q.now >= need(k)));
+        assert_eq!(p.can_pay(&cost), ok);
+        assert_eq!(p.pay(&cost), ok);
+        for k in 0..3u8 {
+            let paid = if ok { need(k) } else { 0 };
+            assert_eq!(p.get(k).unwrap().now, before.get(k).unwrap().now - paid);
+        }
+        let spent = p.clone();
+        p.refill();
+        for k in 0..3u8 {
+            let (was, max) = (spent.get(k).unwrap().now, spent.get(k).unwrap().max);
+            let want = match how[k as usize] {
+                Refill::Full => max,
+                Refill::Add(n) => (was + n).min(max),
+                Refill::Keep => was,
+            };
+            assert_eq!(p.get(k).unwrap().now, want, "{:?}", how[k as usize]);
+        }
+    }
+}
+
+/// 连锁的小游戏：每一环是（编号、哪一方、速度）。各方随机响应，每方一条连锁里最多响应三次。
+/// 结算时对照自己记的“还没结算的环”，看结算的是不是按选的顺序排第一的那一环。
+struct Duel {
+    rng: Rng,
+    sides: usize,
+    order: Resolve,
+    next: u32,
+    used: Limit<usize>,
+    pending: Vec<(u32, usize, i64)>,
+    added: usize,
+    resolved: usize,
+    /// 每次问响应时问的是哪一方，问完有没有加一环。
+    asks: Vec<(usize, bool)>,
+}
+
+impl Links<(u32, usize, i64)> for Duel {
+    fn sides(&self) -> usize {
+        self.sides
+    }
+    fn respond(&mut self, side: usize, chain: &[(u32, usize, i64)]) -> Option<(u32, usize, i64)> {
+        assert_eq!(chain, &self.pending[..]);
+        let yes = self.rng.below(3) == 0 && self.used.take(side);
+        self.asks.push((side, yes));
+        if !yes {
+            return None;
+        }
+        self.next += 1;
+        let l = (self.next, side, self.rng.below(4) as i64);
+        self.pending.push(l);
+        self.added += 1;
+        Some(l)
+    }
+    fn rank(&self, l: &(u32, usize, i64)) -> i64 {
+        l.2
+    }
+    fn resolve(&mut self, l: (u32, usize, i64)) {
+        let p = &self.pending;
+        let want = match self.order {
+            Resolve::LastFirst => p.len() - 1,
+            Resolve::FirstFirst => 0,
+            Resolve::Ranked => {
+                let top = p.iter().map(|x| x.2).max().unwrap();
+                p.iter().position(|x| x.2 == top).unwrap()
+            }
+        };
+        assert_eq!(l, p[want], "{:?}", self.order);
+        self.pending.remove(want);
+        self.resolved += 1;
+    }
+}
+
+#[test]
+fn a_chain_resolves_every_link_once_in_the_chosen_order() {
+    for seed in 0..200u64 {
+        for order in [Resolve::LastFirst, Resolve::FirstFirst, Resolve::Ranked] {
+            let sides = 2 + (seed % 2) as usize;
+            let mut d = Duel {
+                rng: Rng::new(seed),
+                sides,
+                order,
+                next: 1,
+                used: Limit::new(3),
+                pending: vec![(1, 0, 1)],
+                added: 1,
+                resolved: 0,
+                asks: Vec::new(),
+            };
+            let mut c = Chain::new(order);
+            c.push((1, 0, 1));
+            let done = c.run(&mut d, 1);
+            // 每一环结算一次，限次照算。
+            assert!(c.is_empty() && d.pending.is_empty());
+            assert_eq!((done, d.resolved), (d.added, d.added));
+            assert!(d.added <= 1 + 3 * sides);
+            // 一轮响应要各方连着都不响应才停：每次结算前，紧挨着的那几次问是各方各一次、都没加。
+            let mut quiet = 0;
+            for &(_, yes) in &d.asks {
+                quiet = if yes { 0 } else { quiet + 1 };
+            }
+            assert!(quiet >= sides);
+        }
     }
 }
