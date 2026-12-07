@@ -18,6 +18,7 @@
 //! 看穿，胆小的怕威吓、骄傲的被惹恼），写在一张反应表里，读法是 `rules::react`。
 
 use idle_engine::data::grammar::meet::Meet;
+use idle_engine::rules::contest::{Limit, Points};
 use idle_engine::rules::react::{self, Count};
 use idle_engine::rules::turns;
 use idle_engine::rules::turns::{Beat, Decide, Flow, Question, Session, Turns};
@@ -34,8 +35,9 @@ struct Merchant {
     dog: i32,
     /// 被拒以后会不会动手。
     temper: bool,
-    ap: i32,
-    dog_ap: i32,
+    /// 行动点（两局共用，`rules::contest`）。
+    ap: Points,
+    dog_ap: Points,
     /// 出价被拒过。
     rejected: bool,
     /// 正在打架（不出价）。
@@ -47,9 +49,9 @@ struct Merchant {
     /// 谈判技能（技能类似物）：主动的轮到自己时花行动点用，被动的在别人出价时花被动点用。
     skills: Vec<Tag>,
     /// 被动点：每个出价轮补满一点。
-    pp: i32,
+    pp: Points,
     /// 用过的主动技能（一局各一次）。
-    used: Vec<Tag>,
+    used: Limit<Tag>,
 }
 
 fn merchant(coins: i32, hp: i32, atk: i32, dog: i32, temper: bool) -> Merchant {
@@ -59,16 +61,21 @@ fn merchant(coins: i32, hp: i32, atk: i32, dog: i32, temper: bool) -> Merchant {
         atk,
         dog,
         temper,
-        ap: 0,
-        dog_ap: 0,
+        ap: one(),
+        dog_ap: one(),
         rejected: false,
         brawling: false,
         out: false,
         tags: Vec::new(),
         skills: Vec::new(),
-        pp: 0,
-        used: Vec::new(),
+        pp: one(),
+        used: Limit::new(1),
     }
+}
+
+/// 一轮一点（开局是空的，每轮开头补满）。
+fn one() -> Points {
+    Points { now: 0, max: 1 }
 }
 
 /// 带性格标签和谈判技能的商人（不打架）。
@@ -90,7 +97,7 @@ struct Market {
     hp: i32,
     max_hp: i32,
     seller_atk: i32,
-    seller_ap: i32,
+    seller_ap: Points,
     merchants: Vec<Merchant>,
     /// 当前最高价：谁、多少。
     best: Option<(usize, i32)>,
@@ -119,7 +126,7 @@ impl Market {
             hp: 100,
             max_hp: 100,
             seller_atk: 8,
-            seller_ap: 0,
+            seller_ap: one(),
             merchants,
             best: None,
             deal: None,
@@ -156,7 +163,7 @@ impl Market {
 
     /// 主动技能：`who` 对卖主用 `skill`。
     fn persuade(&mut self, who: usize, skill: Tag) {
-        self.merchants[who].used.push(skill);
+        self.merchants[who].used.take(skill);
         let rows = self.hits(skill, None);
         self.note(format!("m{who} uses {skill:?}"));
         for r in rows {
@@ -188,15 +195,15 @@ impl Market {
         let floor = self.floor();
         self.note(format!("seller turns m{who} down (floor {floor})"));
         for g in 0..self.merchants.len() {
-            if g == who || self.merchants[g].out || self.merchants[g].pp == 0 {
+            if g == who || self.merchants[g].out || !self.merchants[g].pp.left() {
                 continue;
             }
             for skill in self.merchants[g].skills.clone() {
                 let rows = self.hits(skill, Some(who));
-                if !rows.iter().any(|&r| self.table[r].raise) || self.merchants[g].pp == 0 {
+                if !rows.iter().any(|&r| self.table[r].raise) || !self.merchants[g].pp.left() {
                     continue;
                 }
-                self.merchants[g].pp -= 1;
+                self.merchants[g].pp.spend(1);
                 self.note(format!("m{g} {skill:?}s m{who}"));
                 let next = p + self.step;
                 if self.merchants[who].coins >= next {
@@ -322,7 +329,7 @@ impl Bidding<'_, '_> {
         let skills: Vec<Bid> = me
             .skills
             .iter()
-            .filter(|s| ACTIVE.contains(s) && !me.used.contains(s))
+            .filter(|s| ACTIVE.contains(s) && me.used.open(s))
             .map(|s| Bid::Skill(*s))
             .collect();
         options.extend(skills.iter().cloned());
@@ -367,8 +374,8 @@ impl Turns for Bidding<'_, '_> {
 
     fn open_round(&mut self, _: usize, round: u32) {
         for x in &mut self.m.merchants {
-            x.ap = 1;
-            x.pp = 1;
+            x.ap.fill();
+            x.pp.fill();
         }
         self.m.note(format!("bid round {round}"));
     }
@@ -401,7 +408,7 @@ impl Turns for Bidding<'_, '_> {
 
     fn turn(&mut self, who: usize, _: Option<usize>) -> Flow {
         let me = &self.m.merchants[who];
-        if me.out || me.brawling || me.ap == 0 {
+        if me.out || me.brawling || !me.ap.left() {
             return Flow::Go;
         }
         let ask = self.ask(who);
@@ -414,7 +421,7 @@ impl Turns for Bidding<'_, '_> {
         } else {
             ask.preset.clone()
         };
-        self.m.merchants[who].ap -= 1;
+        self.m.merchants[who].ap.spend(1);
         match pick {
             Bid::Raise(p) => self.m.raise(who, p),
             Bid::Skill(s) => self.m.persuade(who, s),
@@ -479,10 +486,10 @@ impl Turns for Brawl<'_> {
 
     fn open_round(&mut self, _: usize, _: u32) {
         let m = &mut *self.0;
-        m.seller_ap = 1;
+        m.seller_ap.fill();
         for x in &mut m.merchants {
-            x.ap = 1;
-            x.dog_ap = 1;
+            x.ap.fill();
+            x.dog_ap.fill();
         }
     }
 
@@ -527,10 +534,10 @@ impl Turns for Brawl<'_> {
                 } else {
                     (&mut x.ap, x.atk)
                 };
-                if *ap == 0 || !x.brawling {
+                if !ap.left() || !x.brawling {
                     return Flow::Go;
                 }
-                *ap -= 1;
+                ap.spend(1);
                 m.hp -= hit;
                 let who = if dog {
                     format!("m{i}'s dog")
@@ -542,10 +549,10 @@ impl Turns for Brawl<'_> {
                 m.react();
             }
             Fighter::Seller => {
-                if m.seller_ap == 0 {
+                if !m.seller_ap.left() {
                     return Flow::Go;
                 }
-                m.seller_ap -= 1;
+                m.seller_ap.spend(1);
                 // 还手打血最多的那个动手的人。
                 let Some(t) = m.brawlers().max_by_key(|&i| (m.merchants[i].hp, i)) else {
                     return Flow::Go;

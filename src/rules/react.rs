@@ -139,8 +139,10 @@ where
     }
 }
 
-/// 限次的账：谁、哪一行、记在哪一本上（游戏的：每回合的、每场的……）。
-#[derive(Clone, Debug)]
+/// 限次的账：谁、哪一行、记在哪一本上（游戏的：每回合的、每场的……）。存档里就是一列
+/// （谁、哪一行、哪一本）。
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct Uses<W, R, B> {
     marks: Vec<(W, R, B)>,
 }
@@ -265,7 +267,7 @@ impl Table {
                 always.push(r);
                 continue;
             }
-            let mut mine: Vec<Ent> = Vec::new();
+            let mut own: Vec<Ent> = Vec::new();
             for &(a, b) in pairs {
                 let rank = depth[a as usize] + b.map_or(0, |b| depth[b as usize]);
                 let bs: Vec<Option<u32>> = match b {
@@ -274,7 +276,7 @@ impl Table {
                 };
                 for &x in &below[a as usize] {
                     for &y in &bs {
-                        mine.push(Ent {
+                        own.push(Ent {
                             row: r,
                             a: x,
                             b: y,
@@ -284,9 +286,9 @@ impl Table {
                 }
             }
             // 同一行展开出同一对的，留最具体的那一条。
-            mine.sort_by(|p, q| (p.a, p.b, q.rank).cmp(&(q.a, q.b, p.rank)));
-            mine.dedup_by(|p, q| (p.a, p.b) == (q.a, q.b));
-            ents.extend(mine);
+            own.sort_by(|p, q| (p.a, p.b, q.rank).cmp(&(q.a, q.b, p.rank)));
+            own.dedup_by(|p, q| (p.a, p.b) == (q.a, q.b));
+            ents.extend(own);
         }
         let items: Vec<(u32, Option<u32>)> = ents.iter().map(|e| (e.a, e.b)).collect();
         Table {
@@ -405,6 +407,13 @@ pub fn read_keyed<S: Keyed>(
             with,
         })
         .collect()
+}
+
+impl<W, R, B> Uses<W, R, B> {
+    /// 一笔都没记。
+    pub fn is_empty(&self) -> bool {
+        self.marks.is_empty()
+    }
 }
 
 #[cfg(test)]

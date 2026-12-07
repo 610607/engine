@@ -78,11 +78,6 @@ impl Rng {
             items.swap(i, j);
         }
     }
-
-    /// Derive an independent stream (e.g. one per generated map).
-    pub fn fork(&mut self) -> Rng {
-        Rng::new(self.next_u64())
-    }
 }
 
 #[cfg(test)]

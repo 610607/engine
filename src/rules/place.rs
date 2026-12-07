@@ -5,7 +5,7 @@
 //! 这里叫 `takes`），和这个位置**空不空**（看容器的形状，这里管）。放（[`place`]）和交换
 //! （[`swap`]）都先问 [`fits`]。这个游戏的 `takes` 在 `mech/query.rs`（`Cycle::fits`）。
 
-use crate::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
+use crate::kernel::entity::{Container, ContainerId, DefId, Entity, EntityId, Place, Shape, Store};
 
 /// `to` 这个位置对实体 `id` 来说是空的：一袋总是；有编号的槽，这一格没别人；前后排，这一个
 /// 次序上没别人（自己不算）。
@@ -122,6 +122,15 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
         assert_eq!(loaded.in_slot(slots, 0), store.in_slot(slots, 0));
     }
+}
+
+/// 局面里放着（在某个容器里）至少一个实体的定义，按 `ids` 的顺序，同一个定义只算一次。
+pub fn placed<'s, 'i: 's, S: Clone>(
+    store: &'s Store<S>,
+    ids: &'i [DefId],
+) -> impl Iterator<Item = &'i DefId> + 's {
+    ids.iter()
+        .filter(move |id| store.iter().any(|e| e.def == **id && e.at.is_some()))
 }
 
 /// 链能有多深：再深就当成绕回来了，不再走（引擎层不禁止容器成环）。

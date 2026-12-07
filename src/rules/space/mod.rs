@@ -4,10 +4,29 @@
 //! 就是 `None`，迷雾、屏障、别人占着的路都在这里说）。这里给两种查询：
 //!
 //! - [`shortest`]：从几个起点之一走到目标，花得最少的一条路；
-//! - [`reach`]：从起点出发，花费不超过预算能到哪些点（战棋问“四点移动力能走到哪”）。
+//! - [`reach`]：从起点出发，花费不超过预算能到哪些点（战棋问“四点移动力能走到哪”）；
+//! - [`breadth`]：不看花费、一层层往外找，找到第一个满足条件的点就停（“朝最近的暗格走一步”
+//!   “隔着墙走过来要几步”）。
 //!
 //! 花费是游戏自己的类型，只要能相加、能比大小（比如“先少打仗，再少走”是一对数，按字典序比）。
 //! 花得一样时取下标小的点先定下来，所以同一张图永远找出同一条路。
+//!
+//! **扩展件**都是可选的：只用找路的游戏一个也不用拿，要哪样拿哪样，互相不依赖（只依赖上面的
+//! 核心和引擎层的方格）。都只对方格图（`kernel::geom::Grid`）：
+//!
+//! | 扩展件 | 管什么 | 游戏要给什么 |
+//! |---|---|---|
+//! | [`floor`] | 现成的方格图：四方向或八方向走（斜走不切墙角），接上面的找路 | 每格能不能进、花多少 |
+//! | [`sight`] | 视线和视野：两格之间看不看得见、从一格看出去看得见哪些格；高度可选 | 每格挡不挡视线；要高度时每格多高 |
+//! | [`shape`] | 范围形状：一格、圆、一圈、直线、扇形，按距离尺算 | 起点、朝哪、形状 |
+//! | [`zones`] | 站位：谁站在哪格（按列存）、这一格上有谁、附近有谁（分区查，和逐个比一样）、一格站几人；没登记格子的东西沿容器链用主人的格子 | 一格最多几人（不限可以不给） |
+//!
+//! 传播（声音、气味、光穿门）不另写：拿 [`floor`] 给一张“墙进不去”的图，用 [`reach`] 按预算扩散。
+
+pub mod floor;
+pub mod shape;
+pub mod sight;
+pub mod zones;
 
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
@@ -95,6 +114,67 @@ pub fn reach<G: Graph>(g: &G, from: &[usize], budget: G::Cost) -> Vec<(usize, G:
         false
     });
     out
+}
+
+/// 一层一层往外找的结果（[`breadth`]）：每个找到的点是从哪个点走过去的、在第几层。
+#[derive(Clone, Debug)]
+pub struct Breadth {
+    from: usize,
+    prev: Vec<Option<u32>>,
+    depth: Vec<Option<u32>>,
+}
+
+impl Breadth {
+    /// `v` 在第几层（起点是 0）；没找到是 `None`。
+    pub fn depth(&self, v: usize) -> Option<u32> {
+        self.depth[v]
+    }
+
+    /// 从起点去 `v` 走的第一步；`v` 是起点或没找到时是 `None`。
+    pub fn first_step(&self, v: usize) -> Option<usize> {
+        self.depth[v]?;
+        let mut c = v;
+        loop {
+            let p = self.prev[c]? as usize;
+            if p == self.from {
+                return Some(c);
+            }
+            c = p;
+        }
+    }
+}
+
+/// 从 `from` 一层一层往外找（每走一步算一层，不看花费，只看进不进得去；同一层按图给邻点的
+/// 先后）：每找到一个新点调 `found(点, 第几层)`，返回 `true` 就停下，返回这个点。起点自己不问
+/// （要问的话游戏先问）。“走到最近的满足条件的格子的第一步”“隔着墙走过来要几步”都是它。
+pub fn breadth<G: Graph>(
+    g: &G,
+    from: usize,
+    mut found: impl FnMut(usize, u32) -> bool,
+) -> (Breadth, Option<usize>) {
+    let n = g.size();
+    let mut b = Breadth {
+        from,
+        prev: vec![None; n],
+        depth: vec![None; n],
+    };
+    b.depth[from] = Some(0);
+    let mut queue = std::collections::VecDeque::from([from]);
+    while let Some(u) = queue.pop_front() {
+        let d = b.depth[u].unwrap_or(0) + 1;
+        for v in g.neighbors(u) {
+            if b.depth[v].is_some() || g.enter(v).is_none() {
+                continue;
+            }
+            b.depth[v] = Some(d);
+            b.prev[v] = Some(u as u32);
+            if found(v, d) {
+                return (b, Some(v));
+            }
+            queue.push_back(v);
+        }
+    }
+    (b, None)
 }
 
 /// 连通分量：走得进去的点（`enter` 不是 `None`）按“挨着就连着”分组，组号从 0 起按组里最小的

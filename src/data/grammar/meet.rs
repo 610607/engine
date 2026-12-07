@@ -34,12 +34,12 @@ pub enum SameTag {
 }
 
 impl<T: Copy + Eq> Meet<T> {
-    /// 这一边带 `mine`、那一边带不带由 `theirs` 说：碰上了的话，是那一边的哪个标签。
+    /// 这一边带 `ours`、那一边带不带由 `theirs` 说：碰上了的话，是那一边的哪个标签。
     /// 读类别的行（[`Meet::Cat`]）碰不上。
-    pub fn met(&self, mine: &[T], theirs: impl Fn(T) -> bool) -> Option<T> {
+    pub fn met(&self, ours: &[T], theirs: impl Fn(T) -> bool) -> Option<T> {
         match self {
-            Meet::Pair(a, b) => (mine.contains(a) && theirs(*b)).then_some(*b),
-            Meet::Any(SameTag::Same) => mine.iter().copied().find(|t| theirs(*t)),
+            Meet::Pair(a, b) => (ours.contains(a) && theirs(*b)).then_some(*b),
+            Meet::Any(SameTag::Same) => ours.iter().copied().find(|t| theirs(*t)),
             Meet::Cat(_) => None,
         }
     }

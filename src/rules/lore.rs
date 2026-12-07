@@ -7,14 +7,11 @@
 //!   知道了什么，游戏据此叫醒这个人。
 //! - 上限（#246）：每人最多记 `cap` 条，满了丢最早的一条，丢了几条另记一个数。
 //!
-//! 谁看得见：[`Zones`] 把方格图按边长 `side` 切成区，每人登记在他所在的区；看见只查圆心周围几个
-//! 区里的人（#202 实验的 R3 兴趣区），和“所有人两两比”的结果相同（测试里对照）。感知半径是游戏给
-//! 的（写在它的内容数据里）。
+//! 谁看得见、谁挨着谁：用空间的站位扩展件（`rules::space::zones`）问，感知半径是游戏给的。
 //!
 //! 存放按列（#213，[`crate::kernel::cols`]）：见闻是变长的，放旁表；丢了几条是一列。
 
 use crate::kernel::cols::{Col, Row, Side};
-use crate::kernel::geom::Grid;
 use serde::{Deserialize, Serialize};
 
 /// 怎么知道的。
@@ -106,11 +103,25 @@ impl<F: Copy + Eq> Lore<F> {
     /// `a` 和 `b` 碰面，互相说自己知道的（按各自知道的先后，先 `a` 说给 `b`、再 `b` 说给 `a`；
     /// `b` 刚从 `a` 那里听来的不会再说回去）。返回新知道的：（谁、什么），按发生的先后。
     pub fn share(&mut self, a: Row, b: Row, at: i64) -> Vec<(Row, F)> {
+        self.share_if(a, b, at, |_, _, _| true)
+    }
+
+    /// 像 [`Lore::share`]，但只说 `tell(说的人, 听的人, 事)` 放行的（有的事不往外说、有人听不见）。
+    pub fn share_if(
+        &mut self,
+        a: Row,
+        b: Row,
+        at: i64,
+        mut tell: impl FnMut(Row, Row, F) -> bool,
+    ) -> Vec<(Row, F)> {
         let mut out = Vec::new();
         let from_a: Vec<F> = self.of(a).iter().map(|h| h.fact).collect();
         let from_b: Vec<F> = self.of(b).iter().map(|h| h.fact).collect();
         for (to, from, facts) in [(b, a, from_a), (a, b, from_b)] {
             for fact in facts {
+                if !tell(from, to, fact) {
+                    continue;
+                }
                 let told = Heard {
                     fact,
                     from: Some(from),
@@ -126,103 +137,9 @@ impl<F: Copy + Eq> Lore<F> {
     }
 }
 
-/// 兴趣区：方格图按边长 `side` 切成区，每人登记在他所在的区。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Zones {
-    grid: Grid,
-    side: i32,
-    /// 每个区里的人，按行号排。
-    members: Vec<Vec<Row>>,
-    /// 每人在哪一格（不在图上的是 `None`）。
-    at: Col<Option<u16>>,
-}
-
-impl Zones {
-    pub fn new(grid: Grid, side: i32) -> Zones {
-        assert!(side > 0, "zones of side {side}");
-        let n = (Self::span(grid.w, side) * Self::span(grid.h, side)) as usize;
-        Zones {
-            grid,
-            side,
-            members: vec![Vec::new(); n],
-            at: Col::default(),
-        }
-    }
-
-    fn span(len: i32, side: i32) -> i32 {
-        (len + side - 1) / side
-    }
-
-    fn zone_xy(&self, x: i32, y: i32) -> usize {
-        ((y / self.side) * Self::span(self.grid.w, self.side) + x / self.side) as usize
-    }
-
-    fn zone(&self, cell: u16) -> usize {
-        let (x, y) = self.grid.xy(cell);
-        self.zone_xy(x, y)
-    }
-
-    /// 加一个人（还不在图上），返回他的行号。
-    pub fn push(&mut self) -> Row {
-        self.at.push(None)
-    }
-
-    /// `who` 在哪一格。
-    pub fn at(&self, who: Row) -> Option<u16> {
-        self.at.get(who)
-    }
-
-    /// `who` 走到 `cell`（`None` 是离开地图）。
-    pub fn put(&mut self, who: Row, cell: Option<u16>) {
-        if let Some(old) = self.at.get(who) {
-            let z = self.zone(old);
-            self.members[z].retain(|&r| r != who);
-        }
-        if let Some(c) = cell {
-            let z = self.zone(c);
-            let list = &mut self.members[z];
-            let k = list.partition_point(|&r| r < who);
-            list.insert(k, who);
-        }
-        self.at.set(who, cell);
-    }
-
-    /// 离 `cell` 不超过 `radius` 步（曼哈顿距离）的人，按行号排。
-    pub fn near(&self, cell: u16, radius: i32) -> Vec<Row> {
-        let (cx, cy) = self.grid.xy(cell);
-        let lo = |v: i32| (v - radius).max(0) / self.side;
-        let (zx0, zy0) = (lo(cx), lo(cy));
-        let zx1 = (cx + radius).min(self.grid.w - 1) / self.side;
-        let zy1 = (cy + radius).min(self.grid.h - 1) / self.side;
-        let mut out = Vec::new();
-        for zy in zy0..=zy1 {
-            for zx in zx0..=zx1 {
-                let z = self.zone_xy(zx * self.side, zy * self.side);
-                out.extend(self.members[z].iter().copied().filter(|&r| {
-                    self.at
-                        .get(r)
-                        .is_some_and(|c| self.grid.manhattan(c, cell) <= radius)
-                }));
-            }
-        }
-        out.sort_unstable();
-        out
-    }
-
-    /// 和 [`Zones::near`] 同一个答案的笨办法：所有人逐个比（测试的参照）。
-    pub fn near_by_scan(&self, cell: u16, radius: i32) -> Vec<Row> {
-        self.at
-            .iter()
-            .filter(|&(_, c)| c.is_some_and(|c| self.grid.manhattan(c, cell) <= radius))
-            .map(|(r, _)| r)
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::rng::Rng;
 
     #[test]
     fn the_first_telling_is_kept_and_the_cap_drops_the_oldest() {
@@ -244,21 +161,5 @@ mod tests {
             vec![1, 3]
         );
         assert_eq!(l.dropped(c), 1);
-    }
-
-    #[test]
-    fn zones_find_the_same_people_as_a_full_scan() {
-        let grid = Grid { w: 37, h: 23 };
-        let mut z = Zones::new(grid, 8);
-        let mut rng = Rng::new(7);
-        let rows: Vec<Row> = (0..200).map(|_| z.push()).collect();
-        for step in 0..400 {
-            let who = rows[rng.below(rows.len() as u32) as usize];
-            let cell = (step % 13 != 0).then(|| rng.below(grid.tiles() as u32) as u16);
-            z.put(who, cell);
-            let probe = rng.below(grid.tiles() as u32) as u16;
-            let r = rng.below(9) as i32;
-            assert_eq!(z.near(probe, r), z.near_by_scan(probe, r), "step {step}");
-        }
     }
 }

@@ -61,17 +61,10 @@ pub struct Container {
     pub shape: Shape,
 }
 
-fn is_zero(v: &u8) -> bool {
-    *v == 0
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Entity<S> {
     pub id: EntityId,
     pub def: DefId,
-    /// Quality; 0 everywhere during the refactor.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub tier: u8,
     /// Tags this entity carries itself, by tag id, on top of what its definition carries (a
     /// plot: the origin tags of what it used to be).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -87,7 +80,6 @@ impl<S> Entity<S> {
         Entity {
             id,
             def: def.into(),
-            tier: 0,
             tags: vec![],
             at: None,
             state,

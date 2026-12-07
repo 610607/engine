@@ -22,8 +22,9 @@
 
 use idle_engine::kernel::cols::{Col, Row};
 use idle_engine::kernel::geom::Grid;
-use idle_engine::rules::agenda::{self, Agenda, Commit, Urgent};
-use idle_engine::rules::lore::{How, Lore, Zones};
+use idle_engine::rules::actor::{self, Cast, Life};
+use idle_engine::rules::agenda::{self, Commit, Urgent};
+use idle_engine::rules::lore::How;
 use idle_engine::rules::react::scene;
 use idle_engine::rules::space::{self, Graph};
 use idle_engine::rules::turns::{self, Turns};
@@ -138,9 +139,10 @@ struct Town {
     radius: Col<i32>,
     /// 走到下一格要等到几点。
     ready: Col<i64>,
-    lore: Lore<Fact>,
-    zones: Zones,
-    agenda: Agenda<Act, usize>,
+    /// 站位、见闻、承诺（`rules::actor`）。
+    cast: Cast<Fact, Act, usize>,
+    /// 眼下看见的这件事因为哪一条事件（看见时填上，`noted` 读）。
+    cause: Option<usize>,
     wolf: Option<u16>,
     log: Vec<Ev>,
     /// 谁的哪条见闻是哪一条事件（因果链的接头）。
@@ -157,9 +159,8 @@ impl Town {
             owes: Col::default(),
             radius: Col::default(),
             ready: Col::default(),
-            lore: Lore::new(16),
-            zones: Zones::new(GRID, 3),
-            agenda: Agenda::default(),
+            cast: Cast::new(GRID, 3, 16),
+            cause: None,
             wolf: None,
             log: Vec::new(),
             learned_at: BTreeMap::new(),
@@ -178,10 +179,7 @@ impl Town {
             t.owes.push(owes);
             t.radius.push(radius);
             t.ready.push(0);
-            assert_eq!(t.lore.push(), r);
-            assert_eq!(t.zones.push(), r);
-            assert_eq!(t.agenda.push(), r);
-            t.zones.put(r, Some(cell));
+            assert_eq!(t.cast.push(Some(cell)), r);
         }
         t
     }
@@ -197,36 +195,14 @@ impl Town {
     }
 
     fn knows(&self, who: usize, f: Fact) -> bool {
-        self.lore.knows(Row(who as u32), f).is_some()
+        self.cast.knows(Row(who as u32), f)
     }
 
-    /// 记下一条见闻，新的返回 true。
-    fn learn(
-        &mut self,
-        t: i64,
-        who: usize,
-        f: Fact,
-        from: Option<usize>,
-        cause: Option<usize>,
-    ) -> bool {
-        let row = Row(who as u32);
-        let new = match from {
-            None => self.lore.see(row, f, t),
-            Some(o) => self.lore.learn(
-                row,
-                idle_engine::rules::lore::Heard {
-                    fact: f,
-                    from: Some(Row(o as u32)),
-                    at: t,
-                    how: How::Told,
-                },
-            ),
-        };
-        if new {
-            let how = if from.is_some() { How::Told } else { How::Saw };
-            let e = self.note(t, who, What::Learned(f, how), cause);
-            self.learned_at.insert((who, f), e);
-        }
+    /// 看见一件事（`cause`：因为哪一条事件），新的返回 true。
+    fn learn(&mut self, t: i64, who: usize, f: Fact, cause: Option<usize>) -> bool {
+        self.cause = cause;
+        let new = actor::see(self, t, Row(who as u32), f);
+        self.cause = None;
         new
     }
 
@@ -234,7 +210,65 @@ impl Town {
         match thing {
             POST => at(0, 0),
             HERBS => at(8, 0),
-            _ => self.zones.at(Row(thing as u32)).unwrap(),
+            _ => self.cast.at(Row(thing as u32)).unwrap(),
+        }
+    }
+}
+
+impl Life for Town {
+    type Fact = Fact;
+    type Act = Act;
+    type Target = usize;
+
+    fn cast(&self) -> &Cast<Fact, Act, usize> {
+        &self.cast
+    }
+
+    fn cast_mut(&mut self) -> &mut Cast<Fact, Act, usize> {
+        &mut self.cast
+    }
+
+    /// 做过的事不往外说；收不到消息的那一版，守卫听不见。
+    fn tells(&self, _: Row, to: Row, f: Fact) -> bool {
+        !matches!(f, Fact::Did(_)) && !(self.change == Change::DeafGuard && to.0 as usize == WARDEN)
+    }
+
+    fn noted(&mut self, t: i64, who: Row, f: Fact, from: Option<Row>) {
+        let who = who.0 as usize;
+        let (how, cause) = match from {
+            None => (How::Saw, self.cause),
+            Some(o) => (How::Told, self.learned_at.get(&(o.0 as usize, f)).copied()),
+        };
+        let e = self.note(t, who, What::Learned(f, how), cause);
+        self.learned_at.insert((who, f), e);
+    }
+
+    fn choose(&self, t: i64, who: Row, current: Option<u8>) -> Option<Commit<Act, usize>> {
+        choose(self, who.0 as usize, current).map(|(act, target, urgency)| Commit {
+            act,
+            target,
+            urgency,
+            since: t,
+        })
+    }
+
+    fn took(&mut self, t: i64, who: Row, c: Commit<Act, usize>, old: Option<Commit<Act, usize>>) {
+        let who = who.0 as usize;
+        // 原因：这一行读的那条见闻；不读见闻的行（送信、捡药草），是他手上空出来的那一刻。
+        let cause = key(c.act)
+            .and_then(|f| self.learned_at.get(&(who, f)).copied())
+            .or_else(|| {
+                self.log
+                    .iter()
+                    .rposition(|e| e.who == who && matches!(e.what, What::Done(_)))
+            });
+        if let Some(old) = old {
+            self.note(t, who, What::Dropped(old.act), cause);
+        }
+        let e = self.note(t, who, What::Took(c.act), cause);
+        self.took_at.insert(who, e);
+        if c.act == Act::Rescue {
+            self.learn(t, who, Fact::GuardGoing, Some(e));
         }
     }
 }
@@ -316,14 +350,13 @@ fn key(act: Act) -> Option<Fact> {
 }
 
 /// 挑事：优先表的行按先后，对象是所有人和两个地方。
-fn choose(t: &Town, me: usize) -> Option<(Act, usize, u8)> {
+fn choose(t: &Town, me: usize, current: Option<u8>) -> Option<(Act, usize, u8)> {
     let s = scene(
         || TABLE.iter().copied().enumerate().map(|(i, l)| Ln(i, l)),
         |_, _| true,
         |_: usize| 0..=HERBS,
         |Ln(_, l): Ln, me: usize, o: usize| holds(t, l.act, me, o).then_some(()),
     );
-    let current = t.agenda.urgency(Row(me as u32));
     agenda::pick(&s, me, current).map(|h| (h.row.1.act, h.other, h.row.1.urgency))
 }
 
@@ -336,7 +369,7 @@ struct Step {
 impl Walker<Town> for Step {
     fn enter(&mut self, w: &mut Town, to: usize) -> Flow {
         let r = Row(self.who as u32);
-        w.zones.put(r, Some(to as u16));
+        w.cast.zones.put(r, Some(to as u16));
         w.ready.set(r, self.t + cost(to as u16).unwrap() as i64);
         Flow::Halt
     }
@@ -439,7 +472,7 @@ impl Turns for Duel {
 fn arrive(w: &mut Town, t: i64, who: usize, c: Commit<Act, usize>) {
     let cause = w.took_at.get(&who).copied();
     let e = w.note(t, who, What::Done(c.act), cause);
-    w.learn(t, who, Fact::Did(c.act), None, Some(e));
+    w.learn(t, who, Fact::Did(c.act), Some(e));
     if c.act == Act::Rescue {
         if let Some(wc) = w.wolf {
             if GRID.manhattan(wc, w.cell_of(who)) <= 2 && Duel::guard_vs_wolf().fight() {
@@ -448,14 +481,16 @@ fn arrive(w: &mut Town, t: i64, who: usize, c: Commit<Act, usize>) {
             }
         }
     }
-    w.agenda.clear(Row(who as u32));
+    w.cast.agenda.clear(Row(who as u32));
 }
 
 fn tick(w: &mut Town, t: i64) {
     // 1. 走：手上有事、到了出发时刻的人走一格；到了就做。
     for who in 0..VICTIM {
         let r = Row(who as u32);
-        let Some(c) = w.agenda.of(r) else { continue };
+        let Some(c) = w.cast.agenda.of(r) else {
+            continue;
+        };
         if w.ready.get(r) > t {
             continue;
         }
@@ -476,13 +511,13 @@ fn tick(w: &mut Town, t: i64) {
     if t == 0 {
         w.wolf = Some(at(5, 1));
         let e = w.note(t, VICTIM, What::WolfCame, None);
-        for r in w.zones.near(at(5, 1), 3) {
+        for r in w.cast.zones.near(at(5, 1), 3) {
             sees.push((r.0 as usize, Fact::Wolf, Some(e)));
         }
     }
     if t == 1 && w.change == Change::Shout {
         let e = w.note(t, VICTIM, What::Shout, None);
-        for r in w.zones.near(at(5, 2), 3) {
+        for r in w.cast.zones.near(at(5, 2), 3) {
             sees.push((r.0 as usize, Fact::Name, Some(e)));
         }
     }
@@ -508,7 +543,7 @@ fn tick(w: &mut Town, t: i64) {
     sees.sort_by_key(|s| s.0);
     let mut woke = vec![false; VICTIM];
     for (who, f, cause) in sees {
-        if who < VICTIM && w.learn(t, who, f, None, cause) {
+        if who < VICTIM && w.learn(t, who, f, cause) {
             woke[who] = true;
         }
     }
@@ -518,57 +553,18 @@ fn tick(w: &mut Town, t: i64) {
             if GRID.manhattan(w.cell_of(a), w.cell_of(b)) > 1 {
                 continue;
             }
-            for (to, from) in [(b, a), (a, b)] {
-                if w.change == Change::DeafGuard && to == WARDEN {
-                    continue;
-                }
-                let facts: Vec<Fact> = w
-                    .lore
-                    .of(Row(from as u32))
-                    .iter()
-                    .map(|h| h.fact)
-                    .filter(|f| !matches!(f, Fact::Did(_)))
-                    .collect();
-                for f in facts {
-                    let cause = w.learned_at.get(&(from, f)).copied();
-                    if w.learn(t, to, f, Some(from), cause) {
-                        woke[to] = true;
-                    }
-                }
+            for r in actor::meet(w, t, Row(a as u32), Row(b as u32)) {
+                woke[r.0 as usize] = true;
             }
         }
     }
     // 4. 被叫醒的、手上空了的人挑事。
     for who in 0..VICTIM {
         let r = Row(who as u32);
-        if !woke[who] && w.agenda.of(r).is_some() {
+        if !woke[who] && w.cast.agenda.of(r).is_some() {
             continue;
         }
-        let Some((act, target, urgency)) = choose(w, who) else {
-            continue;
-        };
-        // 原因：这一行读的那条见闻；不读见闻的行（送信、捡药草），是他手上空出来的那一刻。
-        let cause = key(act)
-            .and_then(|f| w.learned_at.get(&(who, f)).copied())
-            .or_else(|| {
-                w.log
-                    .iter()
-                    .rposition(|e| e.who == who && matches!(e.what, What::Done(_)))
-            });
-        let c = Commit {
-            act,
-            target,
-            urgency,
-            since: t,
-        };
-        if let Some(old) = w.agenda.take(r, c) {
-            w.note(t, who, What::Dropped(old.act), cause);
-        }
-        let e = w.note(t, who, What::Took(act), cause);
-        w.took_at.insert(who, e);
-        if act == Act::Rescue {
-            w.learn(t, who, Fact::GuardGoing, None, Some(e));
-        }
+        actor::rethink(w, t, r);
     }
 }
 

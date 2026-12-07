@@ -3,7 +3,7 @@
 //! 睡着那段时间，再把细节放回去。睡下、醒来是两个明确的动作，由游戏决定什么时候做。
 //!
 //! 这里只管“谁睡着、几点睡的、摘要是什么”，和“每隔多久一次的事，睡着期间错过几次”的算法
-//! （[`missed`]）。摘要长什么样、怎么补，是游戏的。游戏要保证：睡下再醒来、中间什么都没发生，
+//! （`rules::sched::missed`）。摘要长什么样、怎么补，是游戏的。游戏要保证：睡下再醒来、中间什么都没发生，
 //! 局面和没睡过一样（`engine/tests/npc_town.rs` 钉住）。
 
 use serde::{Deserialize, Serialize};
@@ -68,38 +68,9 @@ impl<R: Ord + Copy, S> Dormant<R, S> {
     }
 }
 
-/// 一件“从 `next` 起每隔 `every` 秒一次”的事，到 `to`（含）为止错过了几次，和错过以后的下一次。
-/// `to` 早于 `next` 时是零次，下一次还是 `next`。
-pub fn missed(next: i64, every: i64, to: i64) -> (u64, i64) {
-    assert!(every > 0, "every must be positive");
-    if to < next {
-        return (0, next);
-    }
-    let n = (to - next) / every + 1;
-    (n as u64, next + n * every)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn missed_counts_like_stepping() {
-        for (next, every, to) in [
-            (10, 5, 9),
-            (10, 5, 10),
-            (10, 5, 14),
-            (10, 5, 15),
-            (0, 7, 100),
-        ] {
-            let (mut n, mut t) = (0u64, next);
-            while t <= to {
-                n += 1;
-                t += every;
-            }
-            assert_eq!(missed(next, every, to), (n, t), "{next} {every} {to}");
-        }
-    }
 
     #[test]
     fn sleeping_twice_hands_the_summary_back() {

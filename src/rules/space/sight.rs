@@ -1,0 +1,134 @@
+//! 视线和视野（空间的扩展件，可选）。游戏说每格挡不挡视线（墙、关着的门、浓雾）；要高低的
+//! 游戏再说每格多高，不说就是一马平川。
+//!
+//! - [`clear`]：两格之间看不看得见。看的是两格之间的直线（`Grid::line`，从哪头画都是同一条），
+//!   所以“甲看得见乙”和“乙看得见甲”永远一致。两头自己挡不挡不算（站在门口的人看得见、也被看见）。
+//! - 高度：视线从“这一格的高度 + 眼睛高”连到“那一格的高度 + 眼睛高”，中间哪一格比视线高就挡住。
+//!   平地上（都是 0）什么都不挡；高台上的人越过矮墙看得见下面，矮墙后面蹲着的看不见远处。
+//! - [`view`]：从一格看出去，某个距离之内看得见的格子（视野）。按格子编号排好。
+
+use crate::kernel::geom::{Grid, Metric};
+
+/// 游戏给的：哪些格挡视线，可选地每格多高。
+pub trait Opaque {
+    /// 这一格挡不挡视线（不论高低）。
+    fn blocks(&self, cell: u16) -> bool;
+    /// 这一格多高（地面、台子、矮墙）。不给就是平地。
+    fn height(&self, _cell: u16) -> i32 {
+        0
+    }
+    /// 眼睛比脚下高多少。
+    fn eye(&self) -> i32 {
+        1
+    }
+}
+
+/// 只挡墙、没有高低的现成写法：`blocks` 一个函数就够。
+pub struct Walls<F>(pub F);
+
+impl<F: Fn(u16) -> bool> Opaque for Walls<F> {
+    fn blocks(&self, cell: u16) -> bool {
+        (self.0)(cell)
+    }
+}
+
+/// `a` 和 `b` 之间看不看得见。
+pub fn clear(grid: Grid, a: u16, b: u16, o: &impl Opaque) -> bool {
+    let line = grid.line(a, b);
+    let n = line.len() as i64 - 1;
+    if n <= 1 {
+        return true;
+    }
+    let ea = (o.height(a) + o.eye()) as i64;
+    let eb = (o.height(b) + o.eye()) as i64;
+    line[1..line.len() - 1].iter().enumerate().all(|(i, &c)| {
+        let t = i as i64 + 1;
+        // 视线在这一格的高度是 ea + (eb - ea) * t / n；乘过去比，不用除法。
+        !o.blocks(c) && (o.height(c) as i64) * n <= ea * n + (eb - ea) * t
+    })
+}
+
+/// 从 `from` 看出去，距离 `radius` 以内（按 `metric` 量）看得见的格子，按编号排。
+pub fn view(grid: Grid, from: u16, radius: i32, metric: Metric, o: &impl Opaque) -> Vec<u16> {
+    grid.all()
+        .filter(|&c| grid.dist(from, c, metric) <= radius && clear(grid, from, c, o))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Map {
+        g: Grid,
+        wall: Vec<u16>,
+        high: Vec<(u16, i32)>,
+    }
+
+    impl Opaque for Map {
+        fn blocks(&self, c: u16) -> bool {
+            self.wall.contains(&c)
+        }
+        fn height(&self, c: u16) -> i32 {
+            self.high.iter().find(|h| h.0 == c).map_or(0, |h| h.1)
+        }
+    }
+
+    #[test]
+    fn sight_is_mutual_and_walls_hide() {
+        let g = Grid { w: 7, h: 5 };
+        let m = Map {
+            g,
+            wall: vec![
+                g.idx(3, 1).unwrap(),
+                g.idx(3, 2).unwrap(),
+                g.idx(3, 3).unwrap(),
+            ],
+            high: vec![],
+        };
+        for a in g.all() {
+            for b in g.all() {
+                assert_eq!(clear(g, a, b, &m), clear(g, b, a, &m), "{a} {b}");
+            }
+        }
+        let left = g.idx(1, 2).unwrap();
+        assert!(!clear(m.g, left, g.idx(5, 2).unwrap(), &m));
+        assert!(clear(m.g, left, g.idx(1, 4).unwrap(), &m));
+        let seen = view(g, left, 6, Metric::Chebyshev, &m);
+        assert!(seen.contains(&left) && !seen.contains(&g.idx(5, 2).unwrap()));
+        // 没有墙的图上，视野就是范围。
+        let open = Walls(|_| false);
+        let all = view(g, left, 2, Metric::Manhattan, &open);
+        assert_eq!(
+            all.len(),
+            g.all().filter(|&c| g.manhattan(left, c) <= 2).count()
+        );
+    }
+
+    #[test]
+    fn height_lets_you_look_over_a_low_wall() {
+        // 一排：高台(0) . 矮墙(2) . 平地(4)
+        let g = Grid { w: 5, h: 1 };
+        let low_wall = (2u16, 1);
+        let flat = Map {
+            g,
+            wall: vec![],
+            high: vec![low_wall],
+        };
+        // 平地上两人隔着矮墙看不见（矮墙高 1，视线高 1……等高不挡，再高一点就挡）。
+        let taller = Map {
+            g,
+            wall: vec![],
+            high: vec![(2, 2)],
+        };
+        assert!(clear(g, 0, 4, &flat));
+        assert!(!clear(g, 0, 4, &taller));
+        // 站上高台（高 2）就越过去了。
+        let up = Map {
+            g,
+            wall: vec![],
+            high: vec![(2, 2), (0, 2)],
+        };
+        assert!(clear(g, 0, 4, &up) && clear(g, 4, 0, &up));
+    }
+}

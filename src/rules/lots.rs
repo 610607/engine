@@ -24,14 +24,8 @@ pub struct Lot {
     pub door: Option<u16>,
 }
 
-/// 量直线距离的办法。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Metric {
-    /// 横竖走几步（斜角算两步）。
-    Manhattan,
-    /// 一圈一圈往外数（斜角算一步）。
-    Chebyshev,
-}
+/// 量直线距离的办法（在引擎层，几何的一部分）。
+pub use crate::kernel::geom::Metric;
 
 /// 放不下的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -69,12 +69,79 @@ impl Grid {
         (ax - bx).abs() + (ay - by).abs()
     }
 
+    /// The eight cells around `i` (sides first, in the order of [`Grid::neighbors`], then the
+    /// corners clockwise from the top right), cut at the edges.
+    pub fn neighbors8(self, i: u16) -> impl Iterator<Item = u16> {
+        let (x, y) = self.xy(i);
+        [
+            (0, -1),
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (1, -1),
+            (1, 1),
+            (-1, 1),
+            (-1, -1),
+        ]
+        .into_iter()
+        .filter_map(move |(dx, dy)| self.idx(x + dx, y + dy))
+    }
+
+    /// Straight-line distance between two cells by `metric`.
+    pub fn dist(self, a: u16, b: u16, metric: Metric) -> i32 {
+        let (ax, ay) = self.xy(a);
+        let (bx, by) = self.xy(b);
+        let (dx, dy) = ((ax - bx).abs(), (ay - by).abs());
+        match metric {
+            Metric::Manhattan => dx + dy,
+            Metric::Chebyshev => dx.max(dy),
+        }
+    }
+
+    /// The cells on the straight line from `a` to `b`, both ends included, each step to one of
+    /// the eight neighbours. The same cells whichever end it starts from (the line from `b` is
+    /// this one reversed), so “`a` sees `b`” and “`b` sees `a`” always agree.
+    pub fn line(self, a: u16, b: u16) -> Vec<u16> {
+        if a > b {
+            let mut l = self.line(b, a);
+            l.reverse();
+            return l;
+        }
+        let (x0, y0) = self.xy(a);
+        let (x1, y1) = self.xy(b);
+        let n = (x1 - x0).abs().max((y1 - y0).abs());
+        (0..=n)
+            .map(|t| {
+                // Rounded to the nearest cell, halves away from `a` (integer only).
+                let at = |p0: i32, p1: i32| {
+                    if n == 0 {
+                        return p0;
+                    }
+                    let num = 2 * (p0 * n + (p1 - p0) * t) + n;
+                    num.div_euclid(2 * n)
+                };
+                self.idx(at(x0, x1), at(y0, y1))
+                    .expect("a line stays on the grid")
+            })
+            .collect()
+    }
+
     /// Short human label like "E3" (column letter + row number), used in logs and UI.
     pub fn label(self, i: u16) -> String {
         let (x, y) = self.xy(i);
         let col = (b'A' + x as u8) as char;
         format!("{}{}", col, y + 1)
     }
+}
+
+/// How a straight distance is counted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metric {
+    /// Steps across and down (a diagonal counts two).
+    Manhattan,
+    /// Rings outward (a diagonal counts one).
+    Chebyshev,
 }
 
 #[cfg(test)]
@@ -103,6 +170,24 @@ mod tests {
         assert_eq!(G.neighbors(c).count(), 4);
         assert!(G.adjacent(c, c + 1));
         assert!(!G.adjacent(c, c + G.w as u16 + 1));
+    }
+
+    #[test]
+    fn lines_are_the_same_from_either_end_and_step_to_neighbours() {
+        let g = Grid { w: 9, h: 7 };
+        for a in g.all() {
+            for b in g.all() {
+                let l = g.line(a, b);
+                assert_eq!((l[0], *l.last().unwrap()), (a, b));
+                let mut back = g.line(b, a);
+                back.reverse();
+                assert_eq!(l, back, "{a} {b}");
+                for w in l.windows(2) {
+                    assert!(g.neighbors8(w[0]).any(|n| n == w[1]), "{a} {b}");
+                }
+                assert_eq!(l.len() as i32, g.dist(a, b, Metric::Chebyshev) + 1);
+            }
+        }
     }
 
     #[test]
