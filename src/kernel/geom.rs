@@ -3,6 +3,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// 格子编号（一行一行从左上数）。全引擎统一用这一种（#440）。
+pub type Cell = u32;
+
 /// A `w`×`h` grid, tiles numbered row by row from the top-left (`y * w + x`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Grid {
@@ -19,20 +22,20 @@ impl Grid {
 
     /// Every tile index, in order.
     #[inline]
-    pub fn all(self) -> std::ops::Range<u16> {
-        0..self.tiles() as u16
+    pub fn all(self) -> std::ops::Range<Cell> {
+        0..self.tiles() as Cell
     }
 
     #[inline]
-    pub fn xy(self, i: u16) -> (i32, i32) {
+    pub fn xy(self, i: Cell) -> (i32, i32) {
         let i = i as i32;
         (i % self.w, i / self.w)
     }
 
     #[inline]
-    pub fn idx(self, x: i32, y: i32) -> Option<u16> {
+    pub fn idx(self, x: i32, y: i32) -> Option<Cell> {
         if (0..self.w).contains(&x) && (0..self.h).contains(&y) {
-            Some((y * self.w + x) as u16)
+            Some((y * self.w + x) as Cell)
         } else {
             None
         }
@@ -40,30 +43,30 @@ impl Grid {
 
     /// Chebyshev distance from `center`, in rings: 0 at `center`.
     #[inline]
-    pub fn ring(self, center: u16, i: u16) -> i32 {
+    pub fn ring(self, center: Cell, i: Cell) -> i32 {
         let (cx, cy) = self.xy(center);
         let (x, y) = self.xy(i);
         (x - cx).abs().max((y - cy).abs())
     }
 
     /// The largest ring any tile is at, seen from `center`.
-    pub fn max_ring(self, center: u16) -> i32 {
+    pub fn max_ring(self, center: Cell) -> i32 {
         let (cx, cy) = self.xy(center);
         cx.max(self.w - 1 - cx).max(cy).max(self.h - 1 - cy)
     }
 
-    pub fn neighbors(self, i: u16) -> impl Iterator<Item = u16> {
+    pub fn neighbors(self, i: Cell) -> impl Iterator<Item = Cell> {
         let (x, y) = self.xy(i);
         [(0, -1), (1, 0), (0, 1), (-1, 0)]
             .into_iter()
             .filter_map(move |(dx, dy)| self.idx(x + dx, y + dy))
     }
 
-    pub fn adjacent(self, a: u16, b: u16) -> bool {
+    pub fn adjacent(self, a: Cell, b: Cell) -> bool {
         self.manhattan(a, b) == 1
     }
 
-    pub fn manhattan(self, a: u16, b: u16) -> i32 {
+    pub fn manhattan(self, a: Cell, b: Cell) -> i32 {
         let (ax, ay) = self.xy(a);
         let (bx, by) = self.xy(b);
         (ax - bx).abs() + (ay - by).abs()
@@ -71,7 +74,7 @@ impl Grid {
 
     /// The eight cells around `i` (sides first, in the order of [`Grid::neighbors`], then the
     /// corners clockwise from the top right), cut at the edges.
-    pub fn neighbors8(self, i: u16) -> impl Iterator<Item = u16> {
+    pub fn neighbors8(self, i: Cell) -> impl Iterator<Item = Cell> {
         let (x, y) = self.xy(i);
         [
             (0, -1),
@@ -88,7 +91,7 @@ impl Grid {
     }
 
     /// Straight-line distance between two cells by `metric`.
-    pub fn dist(self, a: u16, b: u16, metric: Metric) -> i32 {
+    pub fn dist(self, a: Cell, b: Cell, metric: Metric) -> i32 {
         let (ax, ay) = self.xy(a);
         let (bx, by) = self.xy(b);
         let (dx, dy) = ((ax - bx).abs(), (ay - by).abs());
@@ -101,7 +104,7 @@ impl Grid {
     /// The cells on the straight line from `a` to `b`, both ends included, each step to one of
     /// the eight neighbours. The same cells whichever end it starts from (the line from `b` is
     /// this one reversed), so “`a` sees `b`” and “`b` sees `a`” always agree.
-    pub fn line(self, a: u16, b: u16) -> Vec<u16> {
+    pub fn line(self, a: Cell, b: Cell) -> Vec<Cell> {
         if a > b {
             let mut l = self.line(b, a);
             l.reverse();
@@ -127,7 +130,7 @@ impl Grid {
     }
 
     /// Short human label like "E3" (column letter + row number), used in logs and UI.
-    pub fn label(self, i: u16) -> String {
+    pub fn label(self, i: Cell) -> String {
         let (x, y) = self.xy(i);
         let col = (b'A' + x as u8) as char;
         format!("{}{}", col, y + 1)
@@ -150,6 +153,16 @@ mod tests {
 
     const G: Grid = Grid { w: 5, h: 3 };
 
+    /// 256×256 以上的图格子编号不会溢出（#440）。
+    #[test]
+    fn big_grids_number_every_tile() {
+        let g = Grid { w: 300, h: 300 };
+        assert_eq!(g.all().len(), 90_000);
+        let last = g.all().last().unwrap();
+        assert_eq!(g.xy(last), (299, 299));
+        assert_eq!(g.idx(299, 299), Some(last));
+    }
+
     #[test]
     fn index_round_trip() {
         for i in G.all() {
@@ -169,7 +182,7 @@ mod tests {
         assert_eq!(G.neighbors(0).count(), 2);
         assert_eq!(G.neighbors(c).count(), 4);
         assert!(G.adjacent(c, c + 1));
-        assert!(!G.adjacent(c, c + G.w as u16 + 1));
+        assert!(!G.adjacent(c, c + G.w as Cell + 1));
     }
 
     #[test]

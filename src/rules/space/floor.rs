@@ -3,7 +3,7 @@
 //! 一样多（按切比雪夫量，和 [`Metric::Chebyshev`](crate::kernel::geom::Metric) 一致）。
 
 use super::Graph;
-use crate::kernel::geom::Grid;
+use crate::kernel::geom::{Cell, Grid};
 
 /// 走一步能去哪些格。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,17 +21,17 @@ pub struct Floor<F> {
     pub enter: F,
 }
 
-impl<F: Fn(u16) -> Option<u32>> Floor<F> {
+impl<F: Fn(Cell) -> Option<u32>> Floor<F> {
     pub fn new(grid: Grid, steps: Steps, enter: F) -> Self {
         Floor { grid, steps, enter }
     }
 
-    fn open(&self, c: u16) -> bool {
+    fn open(&self, c: Cell) -> bool {
         (self.enter)(c).is_some()
     }
 }
 
-impl<F: Fn(u16) -> Option<u32>> Graph for Floor<F> {
+impl<F: Fn(Cell) -> Option<u32>> Graph for Floor<F> {
     type Cost = u32;
 
     fn size(&self) -> usize {
@@ -40,7 +40,7 @@ impl<F: Fn(u16) -> Option<u32>> Graph for Floor<F> {
 
     fn neighbors(&self, u: usize) -> impl Iterator<Item = usize> {
         let g = self.grid;
-        let u = u as u16;
+        let u = u as Cell;
         let (x, y) = g.xy(u);
         let eight = self.steps == Steps::Eight;
         g.neighbors8(u)
@@ -58,11 +58,11 @@ impl<F: Fn(u16) -> Option<u32>> Graph for Floor<F> {
                 let side_b = g.idx(x, ny).is_some_and(|c| self.open(c));
                 side_a && side_b
             })
-            .map(usize::from)
+            .map(|c| c as usize)
     }
 
     fn enter(&self, v: usize) -> Option<u32> {
-        (self.enter)(v as u16)
+        (self.enter)(v as Cell)
     }
 }
 
@@ -75,7 +75,7 @@ mod tests {
     //   . . # . .
     //   . . # . .
     //   . . . . .
-    fn wall(g: Grid) -> impl Fn(u16) -> Option<u32> {
+    fn wall(g: Grid) -> impl Fn(Cell) -> Option<u32> {
         move |c| {
             let (x, y) = g.xy(c);
             (x != 2 || y == 2).then_some(1)
@@ -92,7 +92,7 @@ mod tests {
         let path = shortest(&eight, &[a as usize], b as usize).unwrap();
         assert_eq!(path.len(), 7);
         for w in path.windows(2) {
-            let (p, q) = (w[0] as u16, w[1] as u16);
+            let (p, q) = (w[0] as Cell, w[1] as Cell);
             let ((px, py), (qx, qy)) = (g.xy(p), g.xy(q));
             if px != qx && py != qy {
                 assert!(wall(g)(g.idx(qx, py).unwrap()).is_some());
@@ -101,6 +101,6 @@ mod tests {
         }
         // 墙挡着的“传播”：从左上角出发三步之内到不了墙那边。
         let near = reach(&four, &[a as usize], 3);
-        assert!(near.iter().all(|&(c, _)| g.xy(c as u16).0 < 2));
+        assert!(near.iter().all(|&(c, _)| g.xy(c as Cell).0 < 2));
     }
 }

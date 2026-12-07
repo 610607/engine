@@ -20,7 +20,7 @@
 //! - 参战条件（`rules::sides::joins`）在游戏的优先表里当一行用：“眼下该打”成立就接下“打”。
 
 use crate::kernel::cols::Row;
-use crate::kernel::geom::Grid;
+use crate::kernel::geom::{Cell, Grid};
 use crate::rules::agenda::{Agenda, Commit};
 use crate::rules::lore::Lore;
 use crate::rules::space::zones::Zones;
@@ -62,7 +62,7 @@ impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
     }
 
     /// 加一个人，站在 `cell`（`None`：不在图上；没有站位的表只能是 `None`），返回他的行号。
-    pub fn push(&mut self, cell: Option<u16>) -> Row {
+    pub fn push(&mut self, cell: Option<Cell>) -> Row {
         let r = self.lore.push();
         assert_eq!(self.agenda.push(), r, "the cast's columns are out of step");
         match &mut self.zones {
@@ -75,12 +75,12 @@ impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
         r
     }
 
-    pub fn at(&self, who: Row) -> Option<u16> {
+    pub fn at(&self, who: Row) -> Option<Cell> {
         self.zones.as_ref().and_then(|z| z.at(who))
     }
 
     /// 把 `who` 挪到 `cell`（`None`：离开图）。没有站位的表只能是 `None`。
-    pub fn put(&mut self, who: Row, cell: Option<u16>) {
+    pub fn put(&mut self, who: Row, cell: Option<Cell>) {
         match &mut self.zones {
             Some(z) => z.put(who, cell),
             None => assert!(cell.is_none(), "this cast has no map"),
@@ -88,7 +88,7 @@ impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
     }
 
     /// 离 `cell` 不超过 `radius` 的人（没有站位的表没有人）。
-    pub fn near(&self, cell: u16, radius: i32) -> Vec<Row> {
+    pub fn near(&self, cell: Cell, radius: i32) -> Vec<Row> {
         self.zones
             .as_ref()
             .map_or_else(Vec::new, |z| z.near(cell, radius))

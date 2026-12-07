@@ -21,6 +21,7 @@
 //! 事实重放（挑夫认出伤者、守卫收不到消息），因果链跟着分叉。
 
 use idle_engine::kernel::cols::{Col, Row};
+use idle_engine::kernel::geom::Cell;
 use idle_engine::kernel::geom::Grid;
 use idle_engine::rules::actor::{self, Cast, Life};
 use idle_engine::rules::agenda::{self, Commit, Urgent};
@@ -34,12 +35,12 @@ use std::collections::BTreeMap;
 const GRID: Grid = Grid { w: 9, h: 5 };
 const END: i64 = 120;
 
-fn at(x: i32, y: i32) -> u16 {
+fn at(x: i32, y: i32) -> Cell {
     GRID.idx(x, y).unwrap()
 }
 
 /// 河在 x = 4：桥 (4, 2) 断了，浅滩 (4, 4) 走进去花三刻，别处过不去。
-fn cost(v: u16) -> Option<u32> {
+fn cost(v: Cell) -> Option<u32> {
     match GRID.xy(v) {
         (4, 4) => Some(3),
         (4, _) => None,
@@ -55,10 +56,10 @@ impl Graph for Map {
         GRID.tiles()
     }
     fn neighbors(&self, u: usize) -> impl Iterator<Item = usize> {
-        GRID.neighbors(u as u16).map(usize::from)
+        GRID.neighbors(u as Cell).map(|c| c as usize)
     }
     fn enter(&self, v: usize) -> Option<u32> {
-        cost(v as u16)
+        cost(v as Cell)
     }
 }
 
@@ -143,7 +144,7 @@ struct Town {
     cast: Cast<Fact, Act, usize>,
     /// 眼下看见的这件事因为哪一条事件（看见时填上，`noted` 读）。
     cause: Option<usize>,
-    wolf: Option<u16>,
+    wolf: Option<Cell>,
     log: Vec<Ev>,
     /// 谁的哪条见闻是哪一条事件（因果链的接头）。
     learned_at: BTreeMap<(usize, Fact), usize>,
@@ -206,7 +207,7 @@ impl Town {
         new
     }
 
-    fn cell_of(&self, thing: usize) -> u16 {
+    fn cell_of(&self, thing: usize) -> Cell {
         match thing {
             POST => at(0, 0),
             HERBS => at(8, 0),
@@ -369,8 +370,8 @@ struct Step {
 impl Walker<Town> for Step {
     fn enter(&mut self, w: &mut Town, to: usize) -> Flow {
         let r = Row(self.who as u32);
-        w.cast.put(r, Some(to as u16));
-        w.ready.set(r, self.t + cost(to as u16).unwrap() as i64);
+        w.cast.put(r, Some(to as Cell));
+        w.ready.set(r, self.t + cost(to as Cell).unwrap() as i64);
         Flow::Halt
     }
 }

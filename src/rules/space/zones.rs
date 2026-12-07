@@ -11,7 +11,7 @@
 
 use crate::kernel::cols::{Col, Row};
 use crate::kernel::entity::{EntityId, Store};
-use crate::kernel::geom::{Grid, Metric};
+use crate::kernel::geom::{Cell, Grid, Metric};
 use crate::rules::place;
 use serde::{Deserialize, Serialize};
 
@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 pub fn cell_up<S: Clone>(
     store: &Store<S>,
     id: EntityId,
-    own: impl Fn(EntityId) -> Option<u16>,
-) -> Option<u16> {
+    own: impl Fn(EntityId) -> Option<Cell>,
+) -> Option<Cell> {
     own(id).or_else(|| {
         place::up(store, id, None)
             .into_iter()
@@ -39,7 +39,7 @@ pub struct Zones {
     /// 每个区里的人，按行号排。
     members: Vec<Vec<Row>>,
     /// 每人在哪一格（不在图上的是 `None`）。
-    at: Col<Option<u16>>,
+    at: Col<Option<Cell>>,
 }
 
 impl Zones {
@@ -73,7 +73,7 @@ impl Zones {
         ((y / self.side) * Self::span(self.grid.w, self.side) + x / self.side) as usize
     }
 
-    fn zone(&self, cell: u16) -> usize {
+    fn zone(&self, cell: Cell) -> usize {
         let (x, y) = self.grid.xy(cell);
         self.zone_xy(x, y)
     }
@@ -84,12 +84,12 @@ impl Zones {
     }
 
     /// `who` 在哪一格。
-    pub fn at(&self, who: Row) -> Option<u16> {
+    pub fn at(&self, who: Row) -> Option<Cell> {
         self.at.get(who)
     }
 
     /// `who` 走到 `cell`（`None` 是离开地图）。
-    pub fn put(&mut self, who: Row, cell: Option<u16>) {
+    pub fn put(&mut self, who: Row, cell: Option<Cell>) {
         if let Some(old) = self.at.get(who) {
             let z = self.zone(old);
             self.members[z].retain(|&r| r != who);
@@ -104,7 +104,7 @@ impl Zones {
     }
 
     /// 站在 `cell` 上的人，按行号排。
-    pub fn on(&self, cell: u16) -> Vec<Row> {
+    pub fn on(&self, cell: Cell) -> Vec<Row> {
         self.members[self.zone(cell)]
             .iter()
             .copied()
@@ -113,13 +113,13 @@ impl Zones {
     }
 
     /// `cell` 还站不站得下一个人（没设上限时总站得下）。
-    pub fn room(&self, cell: u16) -> bool {
+    pub fn room(&self, cell: Cell) -> bool {
         self.cap
             .is_none_or(|cap| self.on(cell).len() < cap as usize)
     }
 
     /// 像 [`Zones::put`]，但站不下就不挪，返回挪没挪。
-    pub fn try_put(&mut self, who: Row, cell: u16) -> bool {
+    pub fn try_put(&mut self, who: Row, cell: Cell) -> bool {
         if self.at.get(who) == Some(cell) {
             return true;
         }
@@ -131,12 +131,12 @@ impl Zones {
     }
 
     /// 离 `cell` 不超过 `radius` 步（曼哈顿距离）的人，按行号排。
-    pub fn near(&self, cell: u16, radius: i32) -> Vec<Row> {
+    pub fn near(&self, cell: Cell, radius: i32) -> Vec<Row> {
         self.near_by(cell, radius, Metric::Manhattan)
     }
 
     /// 离 `cell` 不超过 `radius`（按 `metric` 量）的人，按行号排。
-    pub fn near_by(&self, cell: u16, radius: i32, metric: Metric) -> Vec<Row> {
+    pub fn near_by(&self, cell: Cell, radius: i32, metric: Metric) -> Vec<Row> {
         let (cx, cy) = self.grid.xy(cell);
         let lo = |v: i32| (v - radius).max(0) / self.side;
         let (zx0, zy0) = (lo(cx), lo(cy));
@@ -158,7 +158,7 @@ impl Zones {
     }
 
     /// 和 [`Zones::near`] 同一个答案的笨办法：所有人逐个比（测试的参照）。
-    pub fn near_by_scan(&self, cell: u16, radius: i32) -> Vec<Row> {
+    pub fn near_by_scan(&self, cell: Cell, radius: i32) -> Vec<Row> {
         self.at
             .iter()
             .filter(|&(_, c)| c.is_some_and(|c| self.grid.manhattan(c, cell) <= radius))
@@ -180,9 +180,9 @@ mod tests {
         let rows: Vec<Row> = (0..200).map(|_| z.push()).collect();
         for step in 0..400 {
             let who = rows[rng.below(rows.len() as u32) as usize];
-            let cell = (step % 13 != 0).then(|| rng.below(grid.tiles() as u32) as u16);
+            let cell = (step % 13 != 0).then(|| rng.below(grid.tiles() as u32) as Cell);
             z.put(who, cell);
-            let probe = rng.below(grid.tiles() as u32) as u16;
+            let probe = rng.below(grid.tiles() as u32) as Cell;
             let r = rng.below(9) as i32;
             assert_eq!(z.near(probe, r), z.near_by_scan(probe, r), "step {step}");
         }
@@ -226,7 +226,7 @@ mod tests {
                 slot: None,
             },
         );
-        let own = |e: EntityId| (e == squad).then_some(7u16);
+        let own = |e: EntityId| (e == squad).then_some(7u32);
         assert_eq!(cell_up(&store, sword, own), Some(7));
         let split = |e: EntityId| match e.0 {
             1 => Some(7),

@@ -13,15 +13,15 @@
 //! 具体加多少、什么挨着什么算数，是游戏的内容；这里只回答几何。结果都按编号排好，同一张图
 //! 永远给出同一个答案。
 
-use crate::kernel::geom::Grid;
+use crate::kernel::geom::{Cell, Grid};
 use crate::rules::space::{self, Graph};
 
 /// 一块地：左上角 `at`、边长 `size` 格的正方形；`door` 是外面一圈里的一格（游戏要入口时给）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Lot {
-    pub at: u16,
+    pub at: Cell,
     pub size: u8,
-    pub door: Option<u16>,
+    pub door: Option<Cell>,
 }
 
 /// 量直线距离的办法（在引擎层，几何的一部分）。
@@ -48,7 +48,7 @@ pub struct Lots {
 
 impl Lot {
     /// 一格大的地（没有门）：多格建筑来之前，每座建筑就是这样一块。
-    pub fn cell(at: u16) -> Lot {
+    pub fn cell(at: Cell) -> Lot {
         Lot {
             at,
             size: 1,
@@ -71,7 +71,7 @@ fn corners(grid: Grid, lot: &Lot) -> Option<((i32, i32), (i32, i32))> {
 /// 外面一圈，绕着走一圈的顺序：从上边左头起顺时针（上边从左到右、右边从上到下、下边从右到
 /// 左、左边从下到上），不含四个角，只算图里的格。一格大的地正好是上、右、下、左，和
 /// `Grid::neighbors` 一样。
-pub fn ring(grid: Grid, lot: &Lot) -> Vec<u16> {
+pub fn ring(grid: Grid, lot: &Lot) -> Vec<Cell> {
     let Some(((x0, y0), (x1, y1))) = corners(grid, lot) else {
         return Vec::new();
     };
@@ -85,7 +85,7 @@ pub fn ring(grid: Grid, lot: &Lot) -> Vec<u16> {
 
 /// 从这块地的外边缘到一格隔几格：在地里面是 0，边挨着是 1；出界是 `None`。一格大的地就是
 /// 两格之间的距离。
-pub fn reach(grid: Grid, lot: &Lot, cell: u16, metric: Metric) -> Option<i32> {
+pub fn reach(grid: Grid, lot: &Lot, cell: Cell, metric: Metric) -> Option<i32> {
     let ((x0, y0), (x1, y1)) = corners(grid, lot)?;
     if cell as usize >= grid.tiles() {
         return None;
@@ -118,7 +118,7 @@ impl Lots {
     }
 
     /// 占着这一格的地。
-    pub fn at(&self, cell: u16) -> Option<u32> {
+    pub fn at(&self, cell: Cell) -> Option<u32> {
         self.cell.get(cell as usize).copied().flatten()
     }
 
@@ -132,7 +132,7 @@ impl Lots {
     }
 
     /// 这块地占的格，按下标。
-    pub fn cells(&self, lot: &Lot) -> Vec<u16> {
+    pub fn cells(&self, lot: &Lot) -> Vec<Cell> {
         let Some(((x0, y0), (x1, y1))) = self.corners(lot) else {
             return Vec::new();
         };
@@ -146,7 +146,7 @@ impl Lots {
     }
 
     /// 外面一圈：边挨着这块地、不在地里面的格（不含四个角），在图里的，按下标。
-    pub fn rim_of(&self, lot: &Lot) -> Vec<u16> {
+    pub fn rim_of(&self, lot: &Lot) -> Vec<Cell> {
         let Some(((x0, y0), (x1, y1))) = self.corners(lot) else {
             return Vec::new();
         };
@@ -164,12 +164,12 @@ impl Lots {
     }
 
     /// 编号 `id` 的地的外面一圈。
-    pub fn rim(&self, id: u32) -> Vec<u16> {
+    pub fn rim(&self, id: u32) -> Vec<Cell> {
         self.get(id).map_or_else(Vec::new, |l| self.rim_of(&l))
     }
 
     /// 编号 `id` 的地的门。
-    pub fn door(&self, id: u32) -> Option<u16> {
+    pub fn door(&self, id: u32) -> Option<Cell> {
         self.get(id)?.door
     }
 
@@ -267,12 +267,12 @@ impl Lots {
         let start: Vec<usize> = self
             .rim(id)
             .into_iter()
-            .map(usize::from)
+            .map(|c| c as usize)
             .filter(|&c| g.enter(c).is_some())
             .collect();
         let mut best: Vec<Option<G::Cost>> = vec![None; self.lots.len()];
         for (c, cost) in space::reach(g, &start, budget) {
-            for n in self.grid.neighbors(c as u16) {
+            for n in self.grid.neighbors(c as Cell) {
                 if let Some(b) = self.at(n).filter(|&b| b != id) {
                     let slot = &mut best[b as usize];
                     if slot.is_none_or(|x| cost < x) {

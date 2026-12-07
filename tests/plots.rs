@@ -10,6 +10,7 @@
 //!
 //! 引擎只回答几何（`rules::lots`、`rules::space`），加多少全在这里。
 
+use idle_engine::kernel::geom::Cell;
 use idle_engine::kernel::geom::Grid;
 use idle_engine::rules::lots::{Lot, Lots, Metric};
 use idle_engine::rules::space::{self, Graph};
@@ -18,7 +19,7 @@ const GRID: Grid = Grid { w: 10, h: 10 };
 const ROAD_Y: i32 = 5;
 const RIVER_X: i32 = 6;
 
-fn at(x: i32, y: i32) -> u16 {
+fn at(x: i32, y: i32) -> Cell {
     GRID.idx(x, y).unwrap()
 }
 
@@ -42,11 +43,11 @@ impl Graph for Ground<'_> {
         GRID.tiles()
     }
     fn neighbors(&self, u: usize) -> impl Iterator<Item = usize> {
-        GRID.neighbors(u as u16).map(usize::from)
+        GRID.neighbors(u as Cell).map(|c| c as usize)
     }
     fn enter(&self, v: usize) -> Option<u32> {
-        let (x, _) = GRID.xy(v as u16);
-        if (x == RIVER_X && !self.roads[v]) || self.lots.at(v as u16).is_some() {
+        let (x, _) = GRID.xy(v as Cell);
+        if (x == RIVER_X && !self.roads[v]) || self.lots.at(v as Cell).is_some() {
             return None;
         }
         Some(1)
@@ -62,7 +63,7 @@ impl Graph for Roads<'_> {
         GRID.tiles()
     }
     fn neighbors(&self, u: usize) -> impl Iterator<Item = usize> {
-        GRID.neighbors(u as u16).map(usize::from)
+        GRID.neighbors(u as Cell).map(|c| c as usize)
     }
     fn enter(&self, v: usize) -> Option<u32> {
         self.0[v].then_some(1)
@@ -70,7 +71,7 @@ impl Graph for Roads<'_> {
 }
 
 fn main_road() -> Vec<bool> {
-    (0..GRID.tiles() as u16)
+    (0..GRID.tiles() as Cell)
         .map(|i| GRID.xy(i).1 == ROAD_Y)
         .collect()
 }

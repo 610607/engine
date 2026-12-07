@@ -14,6 +14,7 @@
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 
 use idle_engine::kernel::cols::Row;
+use idle_engine::kernel::geom::Cell;
 use idle_engine::kernel::geom::{Grid, Metric};
 use idle_engine::kernel::rng::Rng;
 use idle_engine::rules::actor::{self, Cast, Life};
@@ -57,16 +58,16 @@ impl Map {
         Map { g, cost, high }
     }
 
-    fn floor(&self, steps: Steps) -> Floor<impl Fn(u16) -> Option<u32> + '_> {
+    fn floor(&self, steps: Steps) -> Floor<impl Fn(Cell) -> Option<u32> + '_> {
         Floor::new(self.g, steps, move |c| self.cost[c as usize])
     }
 }
 
 impl Opaque for Map {
-    fn blocks(&self, c: u16) -> bool {
+    fn blocks(&self, c: Cell) -> bool {
         self.cost[c as usize].is_none()
     }
-    fn height(&self, c: u16) -> i32 {
+    fn height(&self, c: Cell) -> i32 {
         self.high[c as usize]
     }
 }
@@ -136,16 +137,16 @@ fn open_floor_distances_are_the_metric() {
     let g = Grid { w: 11, h: 8 };
     let f4 = Floor::new(g, Steps::Four, |_| Some(1));
     let f8 = Floor::new(g, Steps::Eight, |_| Some(1));
-    for a in [0u16, 17, 50, 87] {
+    for a in [0u32, 17, 50, 87] {
         let r4 = space::reach(&f4, &[a as usize], 1000);
         let r8 = space::reach(&f8, &[a as usize], 1000);
         assert_eq!(r4.len(), g.tiles());
         assert_eq!(r8.len(), g.tiles());
         for (v, c) in r4 {
-            assert_eq!(c as i32, g.dist(a, v as u16, Metric::Manhattan));
+            assert_eq!(c as i32, g.dist(a, v as Cell, Metric::Manhattan));
         }
         for (v, c) in r8 {
-            assert_eq!(c as i32, g.dist(a, v as u16, Metric::Chebyshev));
+            assert_eq!(c as i32, g.dist(a, v as Cell, Metric::Chebyshev));
         }
     }
 }
@@ -157,9 +158,9 @@ fn eight_way_steps_never_cut_a_wall_corner() {
         let m = Map::random(&mut rng, 10, 10, 30, true);
         let f = m.floor(Steps::Eight);
         for u in 0..m.g.tiles() {
-            let (x, y) = m.g.xy(u as u16);
+            let (x, y) = m.g.xy(u as Cell);
             for v in f.neighbors(u) {
-                let (nx, ny) = m.g.xy(v as u16);
+                let (nx, ny) = m.g.xy(v as Cell);
                 assert!((nx - x).abs() <= 1 && (ny - y).abs() <= 1);
                 if nx != x && ny != y {
                     let side_a = m.g.idx(nx, y).unwrap() as usize;
@@ -169,7 +170,7 @@ fn eight_way_steps_never_cut_a_wall_corner() {
             }
             let f4 = m.floor(Steps::Four);
             for v in f4.neighbors(u) {
-                assert_eq!(m.g.dist(u as u16, v as u16, Metric::Manhattan), 1);
+                assert_eq!(m.g.dist(u as Cell, v as Cell, Metric::Manhattan), 1);
             }
         }
     }
@@ -181,8 +182,8 @@ fn sight_is_mutual_and_open_ground_sees_everything_in_range() {
     for _ in 0..25 {
         let m = Map::random(&mut rng, 9, 9, 20, true);
         for _ in 0..40 {
-            let a = rng.below(81) as u16;
-            let b = rng.below(81) as u16;
+            let a = rng.below(81) as Cell;
+            let b = rng.below(81) as Cell;
             assert_eq!(
                 sight::clear(m.g, a, b, &m),
                 sight::clear(m.g, b, a, &m),
@@ -208,7 +209,7 @@ fn sight_is_mutual_and_open_ground_sees_everything_in_range() {
                 );
             }
         }
-        let from = rng.below(81) as u16;
+        let from = rng.below(81) as Cell;
         for metric in METRICS {
             let r = 1 + rng.range(0, 4);
             let v = sight::view(m.g, from, r, metric, &m);
@@ -223,7 +224,7 @@ fn sight_is_mutual_and_open_ground_sees_everything_in_range() {
     let flat = sight::Walls(|_| false);
     for metric in METRICS {
         let v = sight::view(g, 30, 3, metric, &flat);
-        let want: Vec<u16> = g.all().filter(|&c| g.dist(30, c, metric) <= 3).collect();
+        let want: Vec<Cell> = g.all().filter(|&c| g.dist(30, c, metric) <= 3).collect();
         assert_eq!(v, want);
     }
 }
@@ -233,8 +234,8 @@ fn shapes_are_sorted_and_nest() {
     let g = Grid { w: 10, h: 9 };
     let mut rng = Rng::new(31);
     for _ in 0..200 {
-        let from = rng.below(90) as u16;
-        let aim = rng.below(90) as u16;
+        let from = rng.below(90) as Cell;
+        let aim = rng.below(90) as Cell;
         let r = rng.range(0, 4);
         let metric = METRICS[rng.below(2) as usize];
         let all = [
@@ -255,7 +256,7 @@ fn shapes_are_sorted_and_nest() {
             assert!(c.iter().all(|&x| (x as usize) < g.tiles()));
         }
         let around = shape::cells(g, from, aim, Area::Around { r, metric });
-        let mut rings: Vec<u16> = (1..=r)
+        let mut rings: Vec<Cell> = (1..=r)
             .flat_map(|k| shape::cells(g, from, aim, Area::Ring { r: k, metric }))
             .collect();
         rings.sort_unstable();
@@ -292,7 +293,7 @@ fn zones_answer_like_a_full_scan_and_keep_the_cap() {
             if step % 9 == 0 {
                 z.put(who, None);
             } else {
-                let cell = rng.below(g.tiles() as u32) as u16;
+                let cell = rng.below(g.tiles() as u32) as Cell;
                 let before = z.at(who);
                 let room = before == Some(cell) || z.room(cell);
                 assert_eq!(z.try_put(who, cell), room);

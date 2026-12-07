@@ -15,6 +15,7 @@
 //! 都是游戏的（这个游戏的在 `data::condition`、`mech/measure.rs`、`battle/effects.rs`）。
 
 use super::Vocab;
+use crate::kernel::geom::Cell;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// 和一个数怎么比。
@@ -55,7 +56,7 @@ pub struct Reading<V: Vocab> {
     pub q: V::Qty,
     pub of: Option<V::Whom>,
     pub tag: Option<V::Tag>,
-    pub tile: Option<u16>,
+    pub tile: Option<Cell>,
     pub id: Option<String>,
     pub cmp: Cmp,
     pub n: i32,
@@ -241,7 +242,7 @@ struct Raw<V: Vocab> {
         deserialize_with = "place_opt::<V, _>",
         skip_serializing_if = "Option::is_none"
     )]
-    tile: Option<u16>,
+    tile: Option<Cell>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -254,7 +255,7 @@ struct Raw<V: Vocab> {
     above: Option<i32>,
 }
 
-fn place_opt<'de, V: Vocab, D: Deserializer<'de>>(d: D) -> Result<Option<u16>, D::Error> {
+fn place_opt<'de, V: Vocab, D: Deserializer<'de>>(d: D) -> Result<Option<Cell>, D::Error> {
     V::place(d).map(Some)
 }
 

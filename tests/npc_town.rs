@@ -19,6 +19,7 @@
 //! 和没睡过逐字节相同。
 
 use idle_engine::kernel::cols::{Col, Row};
+use idle_engine::kernel::geom::Cell;
 use idle_engine::kernel::geom::Grid;
 use idle_engine::kernel::rng::Rng;
 use idle_engine::rules::actor::{self, Cast, Life};
@@ -96,7 +97,7 @@ struct World {
 /// 放回去，同一时刻的先后不变）。
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Snooze {
-    cells: Vec<Option<u16>>,
+    cells: Vec<Option<Cell>>,
     next: Option<(i64, u64)>,
 }
 
@@ -146,7 +147,7 @@ impl World {
         w
     }
 
-    fn gate(&self, d: u32) -> u16 {
+    fn gate(&self, d: u32) -> Cell {
         self.grid.idx(d as i32 * SIDE, SIDE / 2).unwrap()
     }
 

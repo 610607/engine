@@ -22,6 +22,7 @@ pub use event::{Event, Hears, Kind};
 pub use footprint::{Footprint, Overlap, Touches};
 pub use verb::{Verb, VerbSpec};
 
+use crate::kernel::geom::Cell;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::Debug;
@@ -45,8 +46,8 @@ pub trait Vocab: Copy + Debug + PartialEq + 'static {
     const STACKS: Option<Self::Qty>;
 
     /// 条件式的 `tile` 怎么写：默认是下标，游戏可以认自己的写法（这个游戏还认格子的标签）。
-    fn place<'de, D: Deserializer<'de>>(d: D) -> Result<u16, D::Error> {
-        u16::deserialize(d)
+    fn place<'de, D: Deserializer<'de>>(d: D) -> Result<Cell, D::Error> {
+        Cell::deserialize(d)
     }
 
     /// 一个 `read` 的写法问题：量在这里读不读得到、参数缺了多了、`of` 写错。

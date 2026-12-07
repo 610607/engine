@@ -13,6 +13,7 @@
 //! 界城那边“同一张图上首趟预演不变”由 `tests/first_trip.rs` 和参考轨迹管：寻路和一趟的走法
 //! 换成这两个模块以后，它们逐字节一致。
 
+use idle_engine::kernel::geom::Cell;
 use idle_engine::kernel::geom::Grid;
 use idle_engine::rules::space::{self, Graph};
 use idle_engine::rules::turns::{self, Beat, Turns};
@@ -31,7 +32,7 @@ enum Ground {
 
 /// 地图：河在 x = 2，桥在正中；对岸 (3, 1)、(3, 3) 是林子。
 fn ground(i: usize) -> Ground {
-    match GRID.xy(i as u16) {
+    match GRID.xy(i as Cell) {
         (2, 2) => Ground::Bridge,
         (2, _) => Ground::River,
         (3, 1) | (3, 3) => Ground::Forest,
@@ -54,7 +55,7 @@ impl Graph for Map {
         GRID.tiles()
     }
     fn neighbors(&self, u: usize) -> impl Iterator<Item = usize> {
-        GRID.neighbors(u as u16).map(usize::from)
+        GRID.neighbors(u as Cell).map(|c| c as usize)
     }
     fn enter(&self, v: usize) -> Option<u32> {
         if self.blocked.contains(&v) {
@@ -86,7 +87,7 @@ struct Field {
 
 impl Field {
     fn watches(&self, v: usize) -> bool {
-        self.archer.ready && GRID.manhattan(self.archer.at as u16, v as u16) <= self.archer.range
+        self.archer.ready && GRID.manhattan(self.archer.at as Cell, v as Cell) <= self.archer.range
     }
 
     /// 战斗结算：弓手对走进 `v` 的步兵放一箭。
@@ -172,8 +173,8 @@ fn field(range: i32, damage: i32) -> Field {
 /// 步兵走到 `to` 的路（不含站着的格子）。
 fn path_to(map: &Map, from: usize, to: usize) -> Vec<usize> {
     let first: Vec<usize> = GRID
-        .neighbors(from as u16)
-        .map(usize::from)
+        .neighbors(from as Cell)
+        .map(|c| c as usize)
         .filter(|&v| map.enter(v).is_some())
         .collect();
     space::shortest(map, &first, to).unwrap()

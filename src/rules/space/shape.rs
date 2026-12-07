@@ -4,7 +4,7 @@
 //! 每种形状从“出手的格子”量起，要方向的（直线、扇形）朝着“瞄的那一格”。结果按格子编号排，
 //! 不含出手的格子本身（打自己另说）。
 
-use crate::kernel::geom::{Grid, Metric};
+use crate::kernel::geom::{Cell, Grid, Metric};
 use serde::{Deserialize, Serialize};
 
 /// 一种范围。
@@ -26,8 +26,8 @@ pub enum Area {
 }
 
 /// `from` 朝 `aim` 出手，`area` 打到的格子。
-pub fn cells(grid: Grid, from: u16, aim: u16, area: Area) -> Vec<u16> {
-    let mut out: Vec<u16> = match area {
+pub fn cells(grid: Grid, from: Cell, aim: Cell, area: Area) -> Vec<Cell> {
+    let mut out: Vec<Cell> = match area {
         Area::Cell => vec![aim],
         Area::Burst { r, metric } => grid
             .all()
