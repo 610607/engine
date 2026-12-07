@@ -10,6 +10,7 @@
 //! - 日程：按（时刻、放进去的先后）取；整批拿出再放回不变；错过几次和逐次数的一样。
 //! - 点数和限次、阵营、角色（看见、碰面、挑事）。
 //! - 存续：去掉的正好是条件不成立的，跟着宿主的随宿主一起去掉。
+//! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 
 use idle_engine::kernel::cols::Row;
 use idle_engine::kernel::geom::{Grid, Metric};
@@ -18,6 +19,7 @@ use idle_engine::rules::actor::{self, Cast, Life};
 use idle_engine::rules::agenda::Commit;
 use idle_engine::rules::contest::{Limit, Points};
 use idle_engine::rules::lasts::{self, Lasts};
+use idle_engine::rules::reveal::{self, Face, Sight};
 use idle_engine::rules::sched::{self, Schedule};
 use idle_engine::rules::sides::{self, Join, Relation, Seen, Stance};
 use idle_engine::rules::space::floor::{Floor, Steps};
@@ -645,4 +647,60 @@ fn actors_without_a_map_hear_and_choose_the_same() {
     assert_eq!(placed.noted, bare.noted);
     assert_eq!(placed.cast.lore, bare.cast.lore);
     assert_eq!(placed.cast.agenda, bare.cast.agenda);
+}
+
+/// 一张牌：每个标签是不是盖面上的、是不是暗的，看的人认不认得、知道哪些暗标签的来历。
+struct Card {
+    cover: u32,
+    secret: u32,
+    knows_what: bool,
+    knows: u32,
+}
+
+impl Sight<u8> for Card {
+    fn cover(&self, t: u8) -> bool {
+        self.cover >> t & 1 == 1
+    }
+    fn secret(&self, t: u8) -> bool {
+        self.secret >> t & 1 == 1
+    }
+    fn knows_what(&self) -> bool {
+        self.knows_what
+    }
+    fn knows_tag(&self, t: u8) -> bool {
+        self.knows >> t & 1 == 1
+    }
+}
+
+#[test]
+fn face_down_shows_only_the_cover_until_known() {
+    let mut rng = Rng::new(59);
+    for _ in 0..500 {
+        let c = Card {
+            cover: rng.below(1 << 16),
+            secret: rng.below(1 << 16),
+            knows_what: rng.below(2) == 0,
+            knows: rng.below(1 << 16),
+        };
+        let tags: Vec<u8> = (0..rng.below(10)).map(|_| rng.below(16) as u8).collect();
+        let up = reveal::shown(&tags, Face::Up, &c);
+        let down = reveal::shown(&tags, Face::Covered, &c);
+        for &t in &tags {
+            // 朝上：明的都看得出，暗的看来历。
+            assert_eq!(
+                reveal::shows(t, Face::Up, &c),
+                !c.secret(t) || c.knows_tag(t)
+            );
+        }
+        if c.knows_what {
+            assert_eq!(down, up, "认得的盖牌和朝上一样");
+        } else {
+            let cover: Vec<u8> = tags.iter().copied().filter(|&t| c.cover(t)).collect();
+            assert_eq!(down, cover, "盖着只露盖面");
+        }
+        // 看得出的是原来的子序列。
+        let mut it = tags.iter();
+        assert!(up.iter().all(|t| it.any(|x| x == t)));
+        assert_eq!(Face::Up.flip().flip(), Face::Up);
+    }
 }
