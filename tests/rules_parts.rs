@@ -1,0 +1,545 @@
+//! 规则层零件的性质测试（固定区）：只用公开接口，拿随机的小图和随机的操作对照“笨办法”的答案，
+//! 不认识任何一个游戏。小游戏（minigame、bridge_letter、npc_town、market）测的是零件拼起来能用，
+//! 这里测的是每个零件自己说的话成立：
+//!
+//! - 空间：花得最少的路、预算内能到哪、一层层往外找、连通分量四者互相对得上；方格图八方向不切墙角，
+//!   空地上走的步数就是切比雪夫（四方向是曼哈顿）距离。
+//! - 视线：两头互看永远一致；空地平地上的视野就是范围内所有格。
+//! - 范围形状：不含出手的格、按编号排、不重复；一圈、周围、爆炸、直线、扇形之间的包含关系。
+//! - 站位：这一格有谁、附近有谁和逐个比的答案相同；一格站几人的上限守得住。
+//! - 日程：按（时刻、放进去的先后）取；整批拿出再放回不变；错过几次和逐次数的一样。
+//! - 点数和限次、阵营、角色（看见、碰面、挑事）。
+
+use idle_engine::kernel::cols::Row;
+use idle_engine::kernel::geom::{Grid, Metric};
+use idle_engine::kernel::rng::Rng;
+use idle_engine::rules::actor::{self, Cast, Life};
+use idle_engine::rules::agenda::Commit;
+use idle_engine::rules::contest::{Limit, Points};
+use idle_engine::rules::sched::{self, Schedule};
+use idle_engine::rules::sides::{self, Join, Relation, Seen, Stance};
+use idle_engine::rules::space::floor::{Floor, Steps};
+use idle_engine::rules::space::shape::{self, Area};
+use idle_engine::rules::space::sight::{self, Opaque};
+use idle_engine::rules::space::zones::Zones;
+use idle_engine::rules::space::{self, Graph};
+
+const METRICS: [Metric; 2] = [Metric::Manhattan, Metric::Chebyshev];
+
+/// 一张随机的小图：每格墙或花费 1–3，可选每格高度。
+struct Map {
+    g: Grid,
+    cost: Vec<Option<u32>>,
+    high: Vec<i32>,
+}
+
+impl Map {
+    fn random(rng: &mut Rng, w: i32, h: i32, wall_pct: u32, unit: bool) -> Map {
+        let g = Grid { w, h };
+        let cost = g
+            .all()
+            .map(|_| {
+                if rng.below(100) < wall_pct {
+                    None
+                } else if unit {
+                    Some(1)
+                } else {
+                    Some(1 + rng.below(3))
+                }
+            })
+            .collect();
+        let high = g.all().map(|_| rng.range(0, 2)).collect();
+        Map { g, cost, high }
+    }
+
+    fn floor(&self, steps: Steps) -> Floor<impl Fn(u16) -> Option<u32> + '_> {
+        Floor::new(self.g, steps, move |c| self.cost[c as usize])
+    }
+}
+
+impl Opaque for Map {
+    fn blocks(&self, c: u16) -> bool {
+        self.cost[c as usize].is_none()
+    }
+    fn height(&self, c: u16) -> i32 {
+        self.high[c as usize]
+    }
+}
+
+fn open_cells(m: &Map) -> Vec<usize> {
+    (0..m.g.tiles()).filter(|&c| m.cost[c].is_some()).collect()
+}
+
+#[test]
+fn paths_reach_breadth_and_components_agree() {
+    let mut rng = Rng::new(11);
+    for round in 0..40 {
+        let unit = round % 2 == 0;
+        let m = Map::random(&mut rng, 9 + round % 5, 7, 25, unit);
+        for steps in [Steps::Four, Steps::Eight] {
+            let f = m.floor(steps);
+            let comp = space::components(&f);
+            let open = open_cells(&m);
+            if open.is_empty() {
+                continue;
+            }
+            for _ in 0..6 {
+                let a = open[rng.below(open.len() as u32) as usize];
+                let reached = space::reach(&f, &[a], u32::MAX / 2);
+                let cost_to = |v: usize| reached.iter().find(|r| r.0 == v).map(|r| r.1);
+                assert_eq!(reached[0], (a, 0), "reach starts at the source");
+                let (b, _) = space::breadth(&f, a, |_, _| false);
+                for &v in &open {
+                    let path = space::shortest(&f, &[a], v);
+                    let same = comp[a] == comp[v];
+                    assert_eq!(path.is_some(), same, "path iff same component");
+                    assert_eq!(cost_to(v).is_some(), same, "reach iff same component");
+                    assert_eq!(b.depth(v).is_some(), same, "breadth iff same component");
+                    let Some(path) = path else { continue };
+                    assert_eq!((path[0], *path.last().unwrap()), (a, v));
+                    for w in path.windows(2) {
+                        assert!(f.neighbors(w[0]).any(|n| n == w[1]), "path steps are edges");
+                    }
+                    let paid: u32 = path.iter().map(|&c| f.enter(c).unwrap()).sum();
+                    assert_eq!(paid, cost_to(v).unwrap() + f.enter(a).unwrap());
+                    if unit {
+                        assert_eq!(b.depth(v), Some(path.len() as u32 - 1));
+                    }
+                    if v != a {
+                        let s = b.first_step(v).unwrap();
+                        assert!(f.neighbors(a).any(|n| n == s));
+                        assert_eq!(b.depth(s), Some(1));
+                    } else {
+                        assert_eq!(b.first_step(v), None);
+                    }
+                }
+                // 预算内能到哪：就是全部可达里花费不超过预算的，按（花费、编号）排。
+                let budget = 1 + rng.below(6);
+                let some = space::reach(&f, &[a], budget);
+                let mut want: Vec<_> = reached.iter().filter(|r| r.1 <= budget).copied().collect();
+                want.sort_by_key(|&(v, c)| (c, v));
+                let mut got = some.clone();
+                got.sort_by_key(|&(v, c)| (c, v));
+                assert_eq!(got, want);
+            }
+        }
+    }
+}
+
+#[test]
+fn open_floor_distances_are_the_metric() {
+    let g = Grid { w: 11, h: 8 };
+    let f4 = Floor::new(g, Steps::Four, |_| Some(1));
+    let f8 = Floor::new(g, Steps::Eight, |_| Some(1));
+    for a in [0u16, 17, 50, 87] {
+        let r4 = space::reach(&f4, &[a as usize], 1000);
+        let r8 = space::reach(&f8, &[a as usize], 1000);
+        assert_eq!(r4.len(), g.tiles());
+        assert_eq!(r8.len(), g.tiles());
+        for (v, c) in r4 {
+            assert_eq!(c as i32, g.dist(a, v as u16, Metric::Manhattan));
+        }
+        for (v, c) in r8 {
+            assert_eq!(c as i32, g.dist(a, v as u16, Metric::Chebyshev));
+        }
+    }
+}
+
+#[test]
+fn eight_way_steps_never_cut_a_wall_corner() {
+    let mut rng = Rng::new(5);
+    for _ in 0..30 {
+        let m = Map::random(&mut rng, 10, 10, 30, true);
+        let f = m.floor(Steps::Eight);
+        for u in 0..m.g.tiles() {
+            let (x, y) = m.g.xy(u as u16);
+            for v in f.neighbors(u) {
+                let (nx, ny) = m.g.xy(v as u16);
+                assert!((nx - x).abs() <= 1 && (ny - y).abs() <= 1);
+                if nx != x && ny != y {
+                    let side_a = m.g.idx(nx, y).unwrap() as usize;
+                    let side_b = m.g.idx(x, ny).unwrap() as usize;
+                    assert!(m.cost[side_a].is_some() && m.cost[side_b].is_some());
+                }
+            }
+            let f4 = m.floor(Steps::Four);
+            for v in f4.neighbors(u) {
+                assert_eq!(m.g.dist(u as u16, v as u16, Metric::Manhattan), 1);
+            }
+        }
+    }
+}
+
+#[test]
+fn sight_is_mutual_and_open_ground_sees_everything_in_range() {
+    let mut rng = Rng::new(23);
+    for _ in 0..25 {
+        let m = Map::random(&mut rng, 9, 9, 20, true);
+        for _ in 0..40 {
+            let a = rng.below(81) as u16;
+            let b = rng.below(81) as u16;
+            assert_eq!(
+                sight::clear(m.g, a, b, &m),
+                sight::clear(m.g, b, a, &m),
+                "sight from {a} to {b} is not mutual"
+            );
+            if m.g.dist(a, b, Metric::Chebyshev) <= 1 {
+                assert!(
+                    sight::clear(m.g, a, b, &m),
+                    "neighbours always see each other"
+                );
+            }
+        }
+        let from = rng.below(81) as u16;
+        for metric in METRICS {
+            let r = 1 + rng.range(0, 4);
+            let v = sight::view(m.g, from, r, metric, &m);
+            assert!(v.windows(2).all(|w| w[0] < w[1]));
+            for c in m.g.all() {
+                let want = m.g.dist(from, c, metric) <= r && sight::clear(m.g, from, c, &m);
+                assert_eq!(v.contains(&c), want);
+            }
+        }
+    }
+    let g = Grid { w: 9, h: 7 };
+    let flat = sight::Walls(|_| false);
+    for metric in METRICS {
+        let v = sight::view(g, 30, 3, metric, &flat);
+        let want: Vec<u16> = g.all().filter(|&c| g.dist(30, c, metric) <= 3).collect();
+        assert_eq!(v, want);
+    }
+}
+
+#[test]
+fn shapes_are_sorted_and_nest() {
+    let g = Grid { w: 10, h: 9 };
+    let mut rng = Rng::new(31);
+    for _ in 0..200 {
+        let from = rng.below(90) as u16;
+        let aim = rng.below(90) as u16;
+        let r = rng.range(0, 4);
+        let metric = METRICS[rng.below(2) as usize];
+        let all = [
+            Area::Cell,
+            Area::Burst { r, metric },
+            Area::Around { r, metric },
+            Area::Ring { r, metric },
+            Area::Beam { len: r },
+            Area::Cone { r, metric },
+        ];
+        for area in all {
+            let c = shape::cells(g, from, aim, area);
+            assert!(
+                c.windows(2).all(|w| w[0] < w[1]),
+                "{area:?}: sorted, no repeats"
+            );
+            assert!(!c.contains(&from), "{area:?}: never the caster's own cell");
+            assert!(c.iter().all(|&x| (x as usize) < g.tiles()));
+        }
+        let around = shape::cells(g, from, aim, Area::Around { r, metric });
+        let mut rings: Vec<u16> = (1..=r)
+            .flat_map(|k| shape::cells(g, from, aim, Area::Ring { r: k, metric }))
+            .collect();
+        rings.sort_unstable();
+        assert_eq!(around, rings, "around = rings 1..=r");
+        let burst_here = shape::cells(g, from, from, Area::Burst { r, metric });
+        assert_eq!(burst_here, around, "a burst on yourself = around you");
+        let cone = shape::cells(g, from, aim, Area::Cone { r, metric });
+        assert!(
+            cone.iter().all(|c| around.contains(c)),
+            "a cone stays in range"
+        );
+        let beam = shape::cells(g, from, aim, Area::Beam { len: r });
+        assert!(beam.len() <= r as usize);
+        assert!(beam
+            .iter()
+            .all(|&c| g.dist(from, c, Metric::Chebyshev) <= r));
+        if aim != from {
+            assert_eq!(shape::cells(g, from, aim, Area::Cell), vec![aim]);
+        } else {
+            assert!(beam.is_empty() && cone.is_empty());
+        }
+    }
+}
+
+#[test]
+fn zones_answer_like_a_full_scan_and_keep_the_cap() {
+    let g = Grid { w: 23, h: 17 };
+    let mut rng = Rng::new(41);
+    for side in [1, 3, 8, 30] {
+        let mut z = Zones::new(g, side).with_cap(2);
+        let rows: Vec<Row> = (0..60).map(|_| z.push()).collect();
+        for step in 0..600 {
+            let who = rows[rng.below(60) as usize];
+            if step % 9 == 0 {
+                z.put(who, None);
+            } else {
+                let cell = rng.below(g.tiles() as u32) as u16;
+                let before = z.at(who);
+                let room = before == Some(cell) || z.room(cell);
+                assert_eq!(z.try_put(who, cell), room);
+                assert_eq!(z.at(who), if room { Some(cell) } else { before });
+            }
+        }
+        for cell in g.all() {
+            let on = z.on(cell);
+            assert!(on.len() <= 2, "cap kept");
+            let scan: Vec<Row> = rows
+                .iter()
+                .copied()
+                .filter(|&r| z.at(r) == Some(cell))
+                .collect();
+            assert_eq!(on, scan);
+            for radius in [0, 1, 4] {
+                assert_eq!(z.near(cell, radius), z.near_by_scan(cell, radius));
+                for metric in METRICS {
+                    let want: Vec<Row> = rows
+                        .iter()
+                        .copied()
+                        .filter(|&r| z.at(r).is_some_and(|c| g.dist(c, cell, metric) <= radius))
+                        .collect();
+                    assert_eq!(z.near_by(cell, radius, metric), want);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn schedule_pops_by_time_then_order_and_survives_take_and_put_back() {
+    let mut rng = Rng::new(53);
+    let mut s: Schedule<u32> = Schedule::default();
+    let mut want: Vec<(i64, u32)> = Vec::new();
+    for job in 0..300u32 {
+        let t = rng.range(0, 40) as i64;
+        s.at(t, job);
+        want.push((t, job));
+    }
+    assert_eq!(s.issued(), 300);
+    // 整批拿出再原样放回：排着的一模一样。
+    let before = s.entries();
+    let taken = s.take(|j| j % 3 == 0);
+    assert!(taken.iter().all(|e| e.2 % 3 == 0));
+    assert_eq!(s.len() + taken.len(), 300);
+    for (t, seq, j) in taken {
+        s.put_back(t, seq, j);
+    }
+    assert_eq!(s.entries(), before);
+    // 同一时刻先放的先取（稳定排序就是参照）。
+    want.sort_by_key(|&(t, _)| t);
+    let mut got = Vec::new();
+    let mut until = 0;
+    while !s.is_empty() {
+        while let Some(e) = s.pop_until(until) {
+            assert!(e.0 <= until);
+            got.push(e);
+        }
+        until += 1 + rng.range(0, 3) as i64;
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn every_so_often_counts_like_stepping() {
+    let mut rng = Rng::new(67);
+    for _ in 0..300 {
+        let every = 1 + rng.range(0, 9) as i64;
+        let next = rng.range(-20, 20) as i64;
+        let to = rng.range(-30, 60) as i64;
+        let (mut n, mut at) = (0u64, next);
+        while at <= to {
+            n += 1;
+            at += every;
+        }
+        assert_eq!(sched::missed(next, every, to), (n, at));
+        let periods = [every, 1 + rng.range(0, 9) as i64];
+        let t = rng.range(-30, 60) as i64;
+        let first = (t + 1..).find(|&u| periods.iter().any(|&p| sched::due(p, u)));
+        assert_eq!(sched::next_after(periods.into_iter(), t), first);
+    }
+}
+
+#[test]
+fn points_and_limits_never_overdraw() {
+    let mut rng = Rng::new(71);
+    for _ in 0..100 {
+        let mut p = Points::full(rng.range(0, 5));
+        let per = 1 + rng.below(3);
+        let mut l: Limit<u8> = Limit::new(per);
+        for _ in 0..30 {
+            let n = rng.range(0, 4);
+            let before = p.now;
+            let paid = p.pay(n);
+            assert_eq!(paid, before >= n);
+            assert_eq!(p.now, if paid { before - n } else { before });
+            assert!(p.now >= 0, "pay never overdraws");
+            if rng.below(5) == 0 {
+                p.gain(1);
+            }
+            if rng.below(7) == 0 {
+                p.fill();
+                assert_eq!(p.now, p.max);
+            }
+            let k = rng.below(3) as u8;
+            let used = l.count(&k);
+            let open = l.open(&k);
+            assert_eq!(open, used < per);
+            assert_eq!(l.take(k), open);
+            assert_eq!(l.count(&k), used + open as u32);
+            if rng.below(10) == 0 {
+                l.clear();
+                assert!((0..3).all(|k| l.count(&k) == 0));
+            }
+        }
+    }
+}
+
+#[test]
+fn stance_reads_both_ways_and_joins_always_hits_back() {
+    let table = [
+        Relation {
+            a: 1,
+            b: 2,
+            is: Stance::Neutral,
+        },
+        Relation {
+            a: 3,
+            b: 3,
+            is: Stance::Hostile,
+        },
+    ];
+    for a in 0..5 {
+        for b in 0..5 {
+            let ab = sides::stance(Some(&a), Some(&b), &table);
+            assert_eq!(ab, sides::stance(Some(&b), Some(&a), &table));
+            let want = if (a, b) == (1, 2) || (a, b) == (2, 1) {
+                Stance::Neutral
+            } else if a == b && a != 3 {
+                Stance::Friendly
+            } else {
+                Stance::Hostile
+            };
+            assert_eq!(ab, want, "{a} vs {b}");
+        }
+        assert_eq!(sides::stance(Some(&a), None, &table), Stance::Hostile);
+        assert_eq!(sides::stance(None, Some(&a), &table), Stance::Hostile);
+    }
+    for bits in 0..8u8 {
+        let s = Seen {
+            party_fights: bits & 1 != 0,
+            attacked: bits & 2 != 0,
+            hostile_near: bits & 4 != 0,
+        };
+        for j in [
+            Join::HostileNear,
+            Join::InParty,
+            Join::Attacked,
+            Join::Never,
+        ] {
+            let joins = sides::joins(j, &s);
+            if j == Join::Never {
+                assert!(!joins);
+            } else if s.attacked {
+                assert!(joins, "{j:?}: attacked always hits back");
+            }
+        }
+    }
+}
+
+/// 一群人：碰面就把知道的都说出去；知道得最多的（三件以上）去报信。
+struct Crowd {
+    cast: Cast<u8, u8, u8>,
+    noted: Vec<(Row, u8, Option<Row>)>,
+}
+
+impl Life for Crowd {
+    type Fact = u8;
+    type Act = u8;
+    type Target = u8;
+    fn cast(&self) -> &Cast<u8, u8, u8> {
+        &self.cast
+    }
+    fn cast_mut(&mut self) -> &mut Cast<u8, u8, u8> {
+        &mut self.cast
+    }
+    fn tells(&self, _from: Row, _to: Row, fact: u8) -> bool {
+        fact != 0 // 0 是秘密，不往外说
+    }
+    fn noted(&mut self, _t: i64, who: Row, fact: u8, from: Option<Row>) {
+        self.noted.push((who, fact, from));
+    }
+    fn choose(&self, t: i64, who: Row, current: Option<u8>) -> Option<Commit<u8, u8>> {
+        let n = self.cast.lore.of(who).len() as u8;
+        (n >= 3 && current.is_none_or(|c| c < n)).then_some(Commit {
+            act: 1,
+            target: 0,
+            urgency: n,
+            since: t,
+        })
+    }
+}
+
+#[test]
+fn actors_tell_what_they_know_and_take_up_by_urgency() {
+    let mut rng = Rng::new(83);
+    let g = Grid { w: 6, h: 6 };
+    let mut w = Crowd {
+        cast: Cast::new(g, 3, 64),
+        noted: Vec::new(),
+    };
+    let rows: Vec<Row> = (0..8).map(|i| w.cast.push(Some(i * 4))).collect();
+    for t in 0..120i64 {
+        let a = rows[rng.below(8) as usize];
+        if rng.below(3) == 0 {
+            let fact = rng.below(6) as u8;
+            let knew = w.cast.knows(a, fact);
+            assert_eq!(actor::see(&mut w, t, a, fact), !knew);
+        } else {
+            let b = rows[rng.below(8) as usize];
+            if a == b {
+                continue;
+            }
+            let (ka, kb): (Vec<u8>, Vec<u8>) = (
+                w.cast.lore.of(a).iter().map(|h| h.fact).collect(),
+                w.cast.lore.of(b).iter().map(|h| h.fact).collect(),
+            );
+            let woke = actor::meet(&mut w, t, a, b);
+            // 碰面以后两人都知道对方说得出口的每一件。
+            for (from, to, known) in [(a, b, &ka), (b, a, &kb)] {
+                for &f in known.iter().filter(|&&f| f != 0) {
+                    assert!(w.cast.knows(to, f), "{f} told by {from:?} to {to:?}");
+                }
+            }
+            let new_b = ka.iter().filter(|&&f| f != 0 && !kb.contains(&f)).count();
+            assert_eq!(woke.iter().filter(|&&r| r == b).count(), new_b);
+        }
+        for &r in &rows {
+            let before = w.cast.agenda.urgency(r);
+            let took = actor::rethink(&mut w, t, r);
+            let now = w.cast.agenda.urgency(r);
+            if took {
+                assert!(
+                    before.is_none_or(|u| now.unwrap() > u),
+                    "only more urgent interrupts"
+                );
+            } else {
+                assert_eq!(now, before);
+            }
+        }
+    }
+    // 记下的“从谁那里知道的”和见闻里的一致，而且每人每件只记一次。
+    for &(who, fact, from) in &w.noted {
+        assert_eq!(w.cast.lore.knows(who, fact).unwrap().from, from);
+    }
+    let mut seen = w.noted.iter().map(|&(r, f, _)| (r, f)).collect::<Vec<_>>();
+    let n = seen.len();
+    seen.sort_unstable();
+    seen.dedup();
+    assert_eq!(seen.len(), n);
+    // 秘密只有自己看见的人知道。
+    for &r in &rows {
+        if let Some(h) = w.cast.lore.knows(r, 0) {
+            assert_eq!(h.from, None);
+        }
+    }
+}
