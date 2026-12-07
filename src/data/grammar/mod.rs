@@ -6,13 +6,14 @@
 //! 是另一个游戏的。
 //!
 //! 这里只有格式：条件式（[`cond`]）、事件（[`event`]）、动词登记表的格式（[`verb`]）、读写足迹
-//! （[`footprint`]）、反应表两边的标签怎么碰上（[`meet`]）。分发、读条件、执行动词、定时、容器的读写在规则层（`rules`）。这个目录
+//! （[`footprint`]）、反应表两边的标签怎么碰上（[`meet`]）、阵营关系表（[`sides`]）。分发、读条件、执行动词、定时、容器的读写在规则层（`rules`）。这个目录
 //! 只许用本地化层、引擎层和自己（`tests/layers.rs` 拦）。
 
 pub mod cond;
 pub mod event;
 pub mod footprint;
 pub mod meet;
+pub mod sides;
 pub mod verb;
 
 pub use cond::{Cmp, Condition, Counted, Leaf, Reading};
