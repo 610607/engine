@@ -188,6 +188,19 @@ fn sight_is_mutual_and_open_ground_sees_everything_in_range() {
                 sight::clear(m.g, b, a, &m),
                 "sight from {a} to {b} is not mutual"
             );
+            // 笨办法：沿 `Grid::line` 画出的那一串逐格比视线高度。
+            let line = m.g.line(a, b);
+            let n = line.len() as i64 - 1;
+            let (ea, eb) = (
+                (m.height(a) + m.eye()) as i64,
+                (m.height(b) + m.eye()) as i64,
+            );
+            let naive = n <= 1
+                || line[1..line.len() - 1].iter().enumerate().all(|(i, &c)| {
+                    let t = i as i64 + 1;
+                    !m.blocks(c) && (m.height(c) as i64) * n <= ea * n + (eb - ea) * t
+                });
+            assert_eq!(sight::clear(m.g, a, b, &m), naive, "{a} to {b}");
             if m.g.dist(a, b, Metric::Chebyshev) <= 1 {
                 assert!(
                     sight::clear(m.g, a, b, &m),

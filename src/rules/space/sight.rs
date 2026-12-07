@@ -34,25 +34,43 @@ impl<F: Fn(u16) -> bool> Opaque for Walls<F> {
 
 /// `a` 和 `b` 之间看不看得见。
 pub fn clear(grid: Grid, a: u16, b: u16, o: &impl Opaque) -> bool {
-    let line = grid.line(a, b);
-    let n = line.len() as i64 - 1;
+    // 直线总从编号小的一头画（`Grid::line` 的画法），逐格算，不先存成一串。视线高度是一条直线，
+    // 从哪头算都一样。
+    let (p, q) = if a <= b { (a, b) } else { (b, a) };
+    let (x0, y0) = grid.xy(p);
+    let (x1, y1) = grid.xy(q);
+    let n = (x1 - x0).abs().max((y1 - y0).abs());
     if n <= 1 {
         return true;
     }
-    let ea = (o.height(a) + o.eye()) as i64;
-    let eb = (o.height(b) + o.eye()) as i64;
-    line[1..line.len() - 1].iter().enumerate().all(|(i, &c)| {
-        let t = i as i64 + 1;
-        // 视线在这一格的高度是 ea + (eb - ea) * t / n；乘过去比，不用除法。
-        !o.blocks(c) && (o.height(c) as i64) * n <= ea * n + (eb - ea) * t
+    let ep = (o.height(p) + o.eye()) as i64;
+    let eq = (o.height(q) + o.eye()) as i64;
+    let at = |p0: i32, p1: i32, t: i32| (2 * (p0 * n + (p1 - p0) * t) + n).div_euclid(2 * n);
+    let n64 = n as i64;
+    (1..n).all(|t| {
+        let c = grid
+            .idx(at(x0, x1, t), at(y0, y1, t))
+            .expect("a line stays on the grid");
+        // 视线在这一格的高度是 ep + (eq - ep) * t / n；乘过去比，不用除法。
+        !o.blocks(c) && (o.height(c) as i64) * n64 <= ep * n64 + (eq - ep) * t as i64
     })
 }
 
-/// 从 `from` 看出去，距离 `radius` 以内（按 `metric` 量）看得见的格子，按编号排。
+/// 从 `from` 看出去，距离 `radius` 以内（按 `metric` 量）看得见的格子，按编号排。只看以 `from`
+/// 为中心、边长 `2 * radius + 1` 的方块里的格子。
 pub fn view(grid: Grid, from: u16, radius: i32, metric: Metric, o: &impl Opaque) -> Vec<u16> {
-    grid.all()
-        .filter(|&c| grid.dist(from, c, metric) <= radius && clear(grid, from, c, o))
-        .collect()
+    let (cx, cy) = grid.xy(from);
+    let r = radius.max(-1);
+    let mut out = Vec::new();
+    for y in (cy - r).max(0)..=(cy + r).min(grid.h - 1) {
+        for x in (cx - r).max(0)..=(cx + r).min(grid.w - 1) {
+            let c = grid.idx(x, y).expect("inside the grid");
+            if grid.dist(from, c, metric) <= radius && clear(grid, from, c, o) {
+                out.push(c);
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
