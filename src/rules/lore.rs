@@ -221,7 +221,7 @@ impl<F: Claim> Lore<F> {
 
     /// `who` 得到一条见闻 `h`。没听过这件事就记下（满了丢最早的）；一样的不动；矛盾的问
     /// `change(旧的, 新的)`：`true` 就在原处换成新的（来源、时刻、怎么知道都换），`false`
-    /// 就不改。
+    /// 就不改，只把旧的挪到最后（刚坚持过，上限丢最早的时候轮不到它）。
     pub fn revise(
         &mut self,
         who: Row,
@@ -247,6 +247,10 @@ impl<F: Claim> Lore<F> {
                     self.known.get_mut(who)[i] = h;
                     Revised::Changed { was: old }
                 } else {
+                    // 坚持了一回，这条算刚想过的：挪到最后，上限丢最早的时候轮不到它。
+                    let list = self.known.get_mut(who);
+                    let kept = list.remove(i);
+                    list.push(kept);
                     Revised::Kept
                 }
             }
