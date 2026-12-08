@@ -491,7 +491,7 @@ macro_rules! t {
 /// Text that is kept rather than shown at once (events, generated names): a key and its
 /// arguments, rendered in whatever language reads it. Content names are kept as their own keys
 /// (`name("doctrine", id)`) and generated names as items of a name pool
-/// (`Text::item("names.district", 3)`), so they follow the language too. Keys kept this way live
+/// (`Text::item("names.unit_index", 3)`), so they follow the language too. Keys kept this way live
 /// in `locales/<lang>/events.json` (pools in `content.json`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Text {
