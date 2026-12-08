@@ -189,9 +189,9 @@ pub struct Slot<W: Words> {
     pub needed: bool,
 }
 
-/// 语法：每个动词收哪些角色。游戏登记（通常写在内容里）。
+/// 语法：每个动词收哪些角色。游戏登记（通常写在内容里）。写法就是“动词 → 角色表”。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound = "")]
+#[serde(bound = "", transparent)]
 pub struct Grammar<W: Words> {
     pub verbs: BTreeMap<W::Verb, Vec<Slot<W>>>,
 }
@@ -238,14 +238,23 @@ impl<W: Words> Grammar<W> {
     }
 }
 
-/// 一张陈述表：每句一个编号，同一句同一个号（只增不删，编号就是先后）。
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// 一张陈述表：每句一个编号，同一句同一个号（只增不删，编号就是先后）。读档后索引是空的，
+/// 用到时重建；比较两张表只比句子。
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(bound = "")]
 pub struct Claims<W: Words> {
     said: Vec<Statement<W>>,
     #[serde(skip)]
     ids: BTreeMap<Statement<W>, u32>,
 }
+
+impl<W: Words> PartialEq for Claims<W> {
+    fn eq(&self, other: &Self) -> bool {
+        self.said == other.said
+    }
+}
+
+impl<W: Words> Eq for Claims<W> {}
 
 impl<W: Words> Default for Claims<W> {
     fn default() -> Self {

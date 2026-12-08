@@ -22,7 +22,7 @@
 use crate::kernel::cols::Row;
 use crate::kernel::geom::{Cell, Grid};
 use crate::rules::agenda::{Agenda, Commit};
-use crate::rules::lore::Lore;
+use crate::rules::lore::{Claim, Heard, How, Lore, Revised};
 use crate::rules::space::zones::Zones;
 use serde::{Deserialize, Serialize};
 
@@ -101,7 +101,9 @@ impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
 
 /// 游戏给的：角色怎么过日子。
 pub trait Life {
-    type Fact: Copy + Eq;
+    /// 见闻：说同一件事（[`Claim::about`]）的两条矛盾时，听到新的问 [`Life::revises`] 改不改。
+    /// 只是编号的事实不会矛盾（`u8`、`u16`、`u32` 都实现了）。
+    type Fact: Claim;
     type Act: Copy;
     type Target: Copy;
 
@@ -113,7 +115,14 @@ pub trait Life {
         true
     }
 
-    /// `who` 新知道了 `fact`（`from`：听谁说的；`None`：自己看见的）。记日志、接因果链的地方。
+    /// `who` 对一件事的说法是 `old`，又看见、听说了矛盾的 `new`：改成新的吗？默认改；
+    /// 固执的人可以不改。
+    fn revises(&self, _who: Row, _old: &Heard<Self::Fact>, _new: &Heard<Self::Fact>) -> bool {
+        true
+    }
+
+    /// `who` 新知道了 `fact`，或者改了说法（`from`：听谁说的；`None`：自己看见的）。记日志、
+    /// 接因果链的地方。
     fn noted(&mut self, _t: i64, _who: Row, _fact: Self::Fact, _from: Option<Row>) {}
 
     /// 在 `t` 按优先表给 `who` 挑一件事。`current` 是手上那件有多急（空手是 `None`）：只返回比它急的。
@@ -135,9 +144,21 @@ pub trait Life {
     }
 }
 
-/// `who` 在 `t` 看见 `fact`。新知道的返回 `true`（该叫醒他）。
+/// `who` 在 `t` 看见 `fact`。新知道的、改了说法的返回 `true`（该叫醒他）。
 pub fn see<L: Life>(life: &mut L, t: i64, who: Row, fact: L::Fact) -> bool {
-    let new = life.cast_mut().lore.see(who, fact, t);
+    let h = Heard {
+        fact,
+        from: None,
+        at: t,
+        how: How::Saw,
+    };
+    let keep = life
+        .cast()
+        .lore
+        .on(who, fact.about())
+        .is_some_and(|old| old.fact != fact && !life.revises(who, old, &h));
+    let r = life.cast_mut().lore.revise(who, h, |_, _| !keep);
+    let new = matches!(r, Revised::Learned | Revised::Changed { .. });
     if new {
         life.noted(t, who, fact, None);
     }
@@ -157,12 +178,33 @@ pub fn meet<L: Life>(life: &mut L, t: i64, a: Row, b: Row) -> Vec<Row> {
             }
         }
     }
-    let new = life
-        .cast_mut()
-        .lore
-        .share_if(a, b, t, |from, to, f| said.contains(&(from, to, f)));
+    // 矛盾的说法改不改，也先问好（按碰面前的见闻问）。
+    let mut keeps: Vec<(Row, L::Fact)> = Vec::new();
+    for &(from, to, f) in &said {
+        if let Some(old) = lore.on(to, f.about()) {
+            let h = Heard {
+                fact: f,
+                from: Some(from),
+                at: t,
+                how: How::Told,
+            };
+            if old.fact != f && !life.revises(to, old, &h) {
+                keeps.push((to, f));
+            }
+        }
+    }
+    let new = life.cast_mut().lore.tell_claims(
+        a,
+        b,
+        t,
+        |from, to, f| said.contains(&(from, to, f)),
+        |to, _, n| !keeps.contains(&(to, n.fact)),
+    );
     let mut woke = Vec::with_capacity(new.len());
-    for (to, fact) in new {
+    for (to, fact, r) in new {
+        if r == Revised::Kept {
+            continue;
+        }
         let from = if to == b { a } else { b };
         life.noted(t, to, fact, Some(from));
         woke.push(to);

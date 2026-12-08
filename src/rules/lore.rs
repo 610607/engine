@@ -173,6 +173,19 @@ impl<S: Copy + Eq> Claim for Said<S> {
     }
 }
 
+/// 只是一个编号、没有对错的见闻：说的就是它自己，不会矛盾。
+macro_rules! plain_claim {
+    ($($t:ty),*) => {$(
+        impl Claim for $t {
+            type About = $t;
+            fn about(&self) -> $t {
+                *self
+            }
+        }
+    )*};
+}
+plain_claim!(u8, u16, u32, u64, usize);
+
 /// [`Lore::revise`] 之后怎样了。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Revised<F> {

@@ -77,6 +77,14 @@ enum Fact {
     Did(Act),
 }
 
+/// 这些事不会说错。
+impl idle_engine::rules::lore::Claim for Fact {
+    type About = Fact;
+    fn about(&self) -> Fact {
+        *self
+    }
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Act {
     SeekHelp,
