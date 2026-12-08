@@ -21,6 +21,21 @@ pub trait Opaque {
     fn eye(&self) -> i32 {
         1
     }
+    /// 相邻两格（直的）之间那条边挡不挡视线（墙放在格子边上的游戏）。不给就是都不挡。
+    fn between(&self, _a: Cell, _b: Cell) -> bool {
+        false
+    }
+}
+
+/// 视线从 `a` 走一步到相邻（含斜角）的 `b` 时有没有被边挡住：直走看两格之间的边；斜走要两条
+/// 拐角路线都被挡才算挡（从墙角缝里看得过去）。
+fn step_blocked(grid: Grid, a: Cell, b: Cell, o: &impl Opaque) -> bool {
+    let ((ax, ay), (bx, by)) = (grid.xy(a), grid.xy(b));
+    if ax == bx || ay == by {
+        return o.between(a, b);
+    }
+    let route = |m: Option<Cell>| m.is_none_or(|m| o.between(a, m) || o.between(m, b));
+    route(grid.idx(bx, ay)) && route(grid.idx(ax, by))
 }
 
 /// 只挡墙、没有高低的现成写法：`blocks` 一个函数就够。
@@ -40,20 +55,25 @@ pub fn clear(grid: Grid, a: Cell, b: Cell, o: &impl Opaque) -> bool {
     let (x0, y0) = grid.xy(p);
     let (x1, y1) = grid.xy(q);
     let n = (x1 - x0).abs().max((y1 - y0).abs());
-    if n <= 1 {
+    if n == 0 {
         return true;
+    }
+    if n == 1 {
+        return !step_blocked(grid, p, q, o);
     }
     let ep = (o.height(p) + o.eye()) as i64;
     let eq = (o.height(q) + o.eye()) as i64;
     let at = |p0: i32, p1: i32, t: i32| (2 * (p0 * n + (p1 - p0) * t) + n).div_euclid(2 * n);
     let n64 = n as i64;
+    let cell = |t: i32| {
+        grid.idx(at(x0, x1, t), at(y0, y1, t))
+            .expect("a line stays on the grid")
+    };
     (1..n).all(|t| {
-        let c = grid
-            .idx(at(x0, x1, t), at(y0, y1, t))
-            .expect("a line stays on the grid");
+        let c = cell(t);
         // 视线在这一格的高度是 ep + (eq - ep) * t / n；乘过去比，不用除法。
         !o.blocks(c) && (o.height(c) as i64) * n64 <= ep * n64 + (eq - ep) * t as i64
-    })
+    }) && (0..n).all(|t| !step_blocked(grid, cell(t), cell(t + 1), o))
 }
 
 /// 从 `from` 看出去，距离 `radius` 以内（按 `metric` 量）看得见的格子，按编号排。只看以 `from`
@@ -148,5 +168,35 @@ mod tests {
             high: vec![(2, 2), (0, 2)],
         };
         assert!(clear(g, 0, 4, &up) && clear(g, 4, 0, &up));
+    }
+
+    struct Fence {
+        g: Grid,
+    }
+
+    impl Opaque for Fence {
+        fn blocks(&self, _: Cell) -> bool {
+            false
+        }
+        // x=1 和 x=2 之间一道竖墙，整列。
+        fn between(&self, a: Cell, b: Cell) -> bool {
+            let ((ax, _), (bx, _)) = (self.g.xy(a), self.g.xy(b));
+            ax.min(bx) == 1 && ax.max(bx) == 2
+        }
+    }
+
+    #[test]
+    fn walls_on_edges_hide_both_ways() {
+        let g = Grid { w: 4, h: 3 };
+        let f = Fence { g };
+        let (a, b) = (g.idx(1, 1).unwrap(), g.idx(2, 1).unwrap());
+        assert!(!clear(g, a, b, &f) && !clear(g, b, a, &f));
+        assert!(!clear(g, g.idx(0, 0).unwrap(), g.idx(3, 2).unwrap(), &f));
+        assert!(clear(g, g.idx(0, 0).unwrap(), g.idx(1, 2).unwrap(), &f));
+        for p in g.all() {
+            for q in g.all() {
+                assert_eq!(clear(g, p, q, &f), clear(g, q, p, &f));
+            }
+        }
     }
 }
