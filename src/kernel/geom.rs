@@ -132,8 +132,16 @@ impl Grid {
     /// Short human label like "E3" (column letter + row number), used in logs and UI.
     pub fn label(self, i: Cell) -> String {
         let (x, y) = self.xy(i);
-        let col = (b'A' + x as u8) as char;
-        format!("{}{}", col, y + 1)
+        format!("{}{}", Grid::col(x), y + 1)
+    }
+
+    /// The letter of column `x`: `A`–`Z`, then `a`–`z` for wider grids.
+    pub fn col(x: i32) -> char {
+        match x {
+            0..26 => (b'A' + x as u8) as char,
+            26..52 => (b'a' + (x - 26) as u8) as char,
+            _ => '?',
+        }
     }
 }
 
