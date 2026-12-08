@@ -159,17 +159,31 @@ pub trait Claim: Copy + Eq {
 }
 
 /// 认为一句陈述 `what` 成立（`holds`）或不成立。`what` 是游戏的陈述（或它的编号）；认知和
-/// 真实情况分开记，可以不一样（认为乞丐是王子）。
+/// 真实情况分开记，可以不一样（认为乞丐是王子）。`about` 是它说的那件事（游戏的语法算的，
+/// `data::grammar::claim::Grammar::about`）：说同一件事的两条互相顶替（“乙是王子”和“乙是
+/// 乞丐”）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Said<S> {
     pub what: S,
+    pub about: S,
     pub holds: bool,
+}
+
+impl<S: Copy + Eq> Said<S> {
+    /// 一句话自己就是一件事（没有排斥位）。
+    pub fn plain(what: S, holds: bool) -> Self {
+        Said {
+            what,
+            about: what,
+            holds,
+        }
+    }
 }
 
 impl<S: Copy + Eq> Claim for Said<S> {
     type About = S;
     fn about(&self) -> S {
-        self.what
+        self.about
     }
 }
 
@@ -240,7 +254,7 @@ impl<F: Claim> Lore<F> {
     }
 
     /// `a` 和 `b` 碰面，互相说自己知道的（先 `a` 说给 `b`、再 `b` 说给 `a`，按各自知道的先后，
-    /// 说的都是碰面前的；`tell(说的人, 听的人, 见闻)` 不放行的不说）。听的人按 [`Lore::revise`]
+    /// 说的都是碰面前的，`b` 刚被 `a` 说动而不再认为的不说；`tell(说的人, 听的人, 见闻)` 不放行的不说）。听的人按 [`Lore::revise`]
     /// 收，矛盾的问 `change(听的人, 旧的, 新的)`。返回有变化的（谁、见闻、怎样了），按发生的先后。
     pub fn tell_claims(
         &mut self,
@@ -255,7 +269,8 @@ impl<F: Claim> Lore<F> {
         let from_b: Vec<F> = self.of(b).iter().map(|h| h.fact).collect();
         for (to, from, facts) in [(b, a, from_a), (a, b, from_b)] {
             for fact in facts {
-                if !tell(from, to, fact) {
+                // 这次碰面刚被说动、不再这么认为的，不说了（不然两人会互换说法）。
+                if self.knows(from, fact).is_none() || !tell(from, to, fact) {
                     continue;
                 }
                 let told = Heard {
@@ -281,12 +296,9 @@ mod tests {
     /// 测试里的陈述：（关于谁，说的是什么标签）。游戏里是按句式拼起来的任意一句。
     type B = Said<(u8, char)>;
     fn b(about: u8, tag: char, holds: bool) -> B {
-        Said {
-            what: (about, tag),
-            holds,
-        }
+        Said::plain((about, tag), holds)
     }
-    fn saw(fact: B, at: i64) -> Heard<B> {
+    fn saw<F>(fact: F, at: i64) -> Heard<F> {
         Heard {
             fact,
             from: None,
@@ -320,15 +332,15 @@ mod tests {
             Revised::Same
         );
         assert_eq!(l.on(jia, (yi_id, prince)).unwrap().at, 1);
-        // 丙说给甲：甲改了，来源是丙（甲也说给丙，丙这次不改；两边说的都是碰面前的认知）。
-        let out = l.tell_claims(bing, jia, 5, |_, _, _| true, |who, _, _| who == jia);
+        // 丙说给甲：甲改了，来源是丙。甲已经不这么认为，就不再把旧说法说回给丙。
+        let out = l.tell_claims(bing, jia, 5, |_, _, _| true, |_, _, _| true);
+        assert_eq!(out.len(), 1, "{out:?}");
         assert!(matches!(out[0], (r, f, Revised::Changed { .. }) if r == jia && !f.holds));
         assert_eq!(
             l.on(jia, (yi_id, prince)).map(|h| h.fact.holds),
             Some(false)
         );
         assert_eq!(l.on(jia, (yi_id, prince)).unwrap().from, Some(bing));
-        assert_eq!(out[1].2, Revised::Kept);
         assert_eq!(
             l.on(bing, (yi_id, prince)).map(|h| h.fact.holds),
             Some(false)
@@ -348,6 +360,27 @@ mod tests {
             l.on(bing, (yi_id, prince)).map(|h| h.fact.holds),
             Some(true)
         );
+    }
+
+    /// 排斥位：“乙是王子”“乙是乞丐”是两句话，说的是同一件事（乙的身份），新的顶掉旧的。
+    #[test]
+    fn two_sayings_of_one_matter_replace_each_other() {
+        // 句子编号：0 = 乙是王子，1 = 乙是乞丐，9 = 乙的身份（这件事）。
+        let prince = Said {
+            what: 0u32,
+            about: 9,
+            holds: true,
+        };
+        let beggar = Said { what: 1, ..prince };
+        let mut l: Lore<Said<u32>> = Lore::new(4);
+        let jia = l.push();
+        l.revise(jia, saw(prince, 1), |_, _| true);
+        assert!(matches!(
+            l.revise(jia, saw(beggar, 2), |_, _| true),
+            Revised::Changed { was } if was.fact == prince
+        ));
+        assert_eq!(l.of(jia).len(), 1);
+        assert_eq!(l.on(jia, 9).map(|h| h.fact.what), Some(1));
     }
 
     /// 改认知只在原处换，不占新的一条，上限照旧。
