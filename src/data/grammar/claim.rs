@@ -536,7 +536,10 @@ mod tests {
         assert_eq!(about_p, about_b);
         assert_eq!(t.get(about_p), Some(&is(1, 'I')));
         let (_, about_c) = t.said(&g, is(2, 'b'));
-        assert_ne!(about_c, about_b, "丙的身份是另一件事");
+        assert_ne!(
+            about_c, about_b,
+            "another person's identity is another matter"
+        );
         let (x, about_x) = t.said(&g, has(Term::Noun(1), 'p'));
         let (y, about_y) = t.said(&g, has(Term::Noun(1), 'b'));
         assert_eq!((x, y), (about_x, about_y));
