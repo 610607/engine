@@ -267,13 +267,33 @@ impl<F: Claim> Lore<F> {
         mut tell: impl FnMut(Row, Row, F) -> bool,
         mut change: impl FnMut(Row, &Heard<F>, &Heard<F>) -> bool,
     ) -> Vec<(Row, F, Revised<F>)> {
+        self.tell_each(
+            a,
+            b,
+            at,
+            |_, from, to, f| tell(from, to, f),
+            |_, to, o, n| change(to, o, n),
+        )
+    }
+
+    /// [`Lore::tell_claims`]，两个问法多给一个位置：（第几个人说的：0 是 `a`、1 是 `b`，他碰面前
+    /// 知道的第几条）。先按碰面前的见闻把答案算好排成表的游戏（[`crate::rules::actor::meet`]）
+    /// 按位置取，不用再找。
+    pub fn tell_each(
+        &mut self,
+        a: Row,
+        b: Row,
+        at: i64,
+        mut tell: impl FnMut((usize, usize), Row, Row, F) -> bool,
+        mut change: impl FnMut((usize, usize), Row, &Heard<F>, &Heard<F>) -> bool,
+    ) -> Vec<(Row, F, Revised<F>)> {
         let mut out = Vec::new();
         let from_a: Vec<F> = self.of(a).iter().map(|h| h.fact).collect();
         let from_b: Vec<F> = self.of(b).iter().map(|h| h.fact).collect();
-        for (to, from, facts) in [(b, a, from_a), (a, b, from_b)] {
-            for fact in facts {
+        for (side, to, from, facts) in [(0, b, a, from_a), (1, a, b, from_b)] {
+            for (i, fact) in facts.into_iter().enumerate() {
                 // 这次碰面刚被说动、不再这么认为的，不说了（不然两人会互换说法）。
-                if self.knows(from, fact).is_none() || !tell(from, to, fact) {
+                if self.knows(from, fact).is_none() || !tell((side, i), from, to, fact) {
                     continue;
                 }
                 let told = Heard {
@@ -282,7 +302,7 @@ impl<F: Claim> Lore<F> {
                     at,
                     how: How::Told,
                 };
-                let r = self.revise(to, told, |o, n| change(to, o, n));
+                let r = self.revise(to, told, |o, n| change((side, i), to, o, n));
                 if r != Revised::Same {
                     out.push((to, fact, r));
                 }

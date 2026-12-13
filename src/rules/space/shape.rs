@@ -29,16 +29,13 @@ pub enum Area {
 pub fn cells(grid: Grid, from: Cell, aim: Cell, area: Area) -> Vec<Cell> {
     let mut out: Vec<Cell> = match area {
         Area::Cell => vec![aim],
-        Area::Burst { r, metric } => grid
-            .all()
+        Area::Burst { r, metric } => boxed(grid, aim, r)
             .filter(|&c| grid.dist(aim, c, metric) <= r)
             .collect(),
-        Area::Around { r, metric } => grid
-            .all()
+        Area::Around { r, metric } => boxed(grid, from, r)
             .filter(|&c| grid.dist(from, c, metric) <= r)
             .collect(),
-        Area::Ring { r, metric } => grid
-            .all()
+        Area::Ring { r, metric } => boxed(grid, from, r)
             .filter(|&c| grid.dist(from, c, metric) == r)
             .collect(),
         Area::Beam { len } => {
@@ -66,7 +63,7 @@ pub fn cells(grid: Grid, from: Cell, aim: Cell, area: Area) -> Vec<Cell> {
             if (vx, vy) == (0, 0) {
                 return Vec::new();
             }
-            grid.all()
+            boxed(grid, from, r)
                 .filter(|&c| {
                     let (cx, cy) = grid.xy(c);
                     let (dx, dy) = ((cx - fx) as i64, (cy - fy) as i64);
@@ -82,6 +79,16 @@ pub fn cells(grid: Grid, from: Cell, aim: Cell, area: Area) -> Vec<Cell> {
     out.retain(|&c| c != from);
     out.sort_unstable();
     out
+}
+
+/// 离 `c` 横竖都不超过 `r` 的格子，按编号从小到大。两种距离尺下 `r` 以内的格子都在这个框里，
+/// 所以各种形状只看框里的，不扫整张图。
+fn boxed(grid: Grid, c: Cell, r: i32) -> impl Iterator<Item = Cell> {
+    let (cx, cy) = grid.xy(c);
+    let r = r.max(-1);
+    let xs = (cx - r).max(0)..(cx + r + 1).min(grid.w);
+    ((cy - r).max(0)..(cy + r + 1).min(grid.h))
+        .flat_map(move |y| xs.clone().map(move |x| (y * grid.w + x) as Cell))
 }
 
 #[cfg(test)]

@@ -66,11 +66,17 @@ impl Ratio {
 
     /// `x` 乘这个倍率，向下取整。
     pub fn of(self, x: i64) -> i64 {
+        if fits(x, self.0, 62) {
+            return (x * self.0).div_euclid(ONE);
+        }
         clamp(floor_div(x as i128 * self.0 as i128, ONE as i128))
     }
 
     /// `x` 乘这个倍率，四舍五入（一半往正无穷进）。
     pub fn of_round(self, x: i64) -> i64 {
+        if fits(x, self.0, 60) {
+            return (2 * x * self.0 + ONE).div_euclid(2 * ONE);
+        }
         clamp(floor_div(
             2 * x as i128 * self.0 as i128 + ONE as i128,
             2 * ONE as i128,
@@ -125,6 +131,9 @@ impl Ratio {
     /// `v` 和 `of` 的这个倍率比：`v` 比 `of × 这个倍率` 小、相等还是大。交叉相乘（中间 `i128`），
     /// 不做除法，所以没有取整。
     pub fn cmp_part(self, v: i64, of: i64) -> Ordering {
+        if v.unsigned_abs().leading_zeros() >= 16 && fits(of, self.0, 62) {
+            return (v * ONE).cmp(&(of * self.0));
+        }
         (v as i128 * ONE as i128).cmp(&(of as i128 * self.0 as i128))
     }
 
@@ -147,11 +156,22 @@ impl Carry {
     /// 攒 `num / den`（`den` 大于 0，每次用同一个 `den`），交出整数部分，零头留着。
     pub fn take(&mut self, num: i64, den: i64) -> i64 {
         assert!(den > 0, "carry denominator must be positive");
+        if let Some(total) = self.rem.checked_add(num) {
+            self.rem = total.rem_euclid(den);
+            return total.div_euclid(den);
+        }
         let total = self.rem as i128 + num as i128;
         let out = total.div_euclid(den as i128);
         self.rem = total.rem_euclid(den as i128) as i64;
         clamp(out)
     }
+}
+
+/// `a × b` 的绝对值小于 2 的 `bits` 次方：两个数的位数加起来不超过 `bits`。够小就用 64 位算，
+/// 结果和 128 位的一样；wasm 没有 128 位指令，慢十倍。不用 `checked_mul`：它在 wasm 上也走 128 位。
+#[inline]
+fn fits(a: i64, b: i64, bits: u32) -> bool {
+    a.unsigned_abs().leading_zeros() + b.unsigned_abs().leading_zeros() >= 128 - bits
 }
 
 /// 向下取整的整除（往负无穷）。
@@ -223,5 +243,49 @@ mod tests {
         );
         assert!(Ratio(2_500).hits(2_499) && !Ratio(2_500).hits(2_500));
         assert!(!Ratio::ZERO.hits(0));
+    }
+
+    /// 64 位快路和 128 位的老算法逐个对得上，含边界上的大数和负数。
+    #[test]
+    fn fast_paths_match_the_wide_ones() {
+        let wide_of = |r: i64, x: i64| clamp(floor_div(x as i128 * r as i128, ONE as i128));
+        let wide_round = |r: i64, x: i64| {
+            clamp(floor_div(
+                2 * x as i128 * r as i128 + ONE as i128,
+                2 * ONE as i128,
+            ))
+        };
+        let wide_cmp =
+            |r: i64, v: i64, of: i64| (v as i128 * ONE as i128).cmp(&(of as i128 * r as i128));
+        let mut rng = crate::kernel::rng::Rng::new(9);
+        let pick = |rng: &mut crate::kernel::rng::Rng| -> i64 {
+            let bits = rng.below(64);
+            let v = (rng.next_u64() >> (63 - bits.min(63))) as i64;
+            match rng.below(8) {
+                0 => i64::MAX,
+                1 => i64::MIN,
+                2 => 0,
+                3 | 4 => v.wrapping_neg(),
+                _ => v,
+            }
+        };
+        for _ in 0..200_000 {
+            let (r, x, y) = (pick(&mut rng), pick(&mut rng), pick(&mut rng));
+            assert_eq!(Ratio(r).of(x), wide_of(r, x), "{r} of {x}");
+            assert_eq!(Ratio(r).of_round(x), wide_round(r, x), "{r} round {x}");
+            assert_eq!(
+                Ratio(r).cmp_part(x, y),
+                wide_cmp(r, x, y),
+                "{r} cmp {x} {y}"
+            );
+            let den = (y.unsigned_abs() >> 1).max(1) as i64;
+            let mut c = Carry {
+                rem: r.rem_euclid(den),
+            };
+            let total = c.rem as i128 + x as i128;
+            let got = c.take(x, den);
+            assert_eq!(got, clamp(total.div_euclid(den as i128)));
+            assert_eq!(c.rem as i128, total.rem_euclid(den as i128));
+        }
     }
 }

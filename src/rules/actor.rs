@@ -145,37 +145,37 @@ pub fn see<L: Life>(life: &mut L, t: i64, who: Row, fact: L::Fact) -> bool {
 /// `a` 和 `b` 在 `t` 碰面，先 `a` 说给 `b`、再 `b` 说给 `a`（只说 [`Life::tells`] 放行的）。
 /// 返回新知道了事的人（按发生的先后，可能重复）。
 pub fn meet<L: Life>(life: &mut L, t: i64, a: Row, b: Row) -> Vec<Row> {
-    // 先问好谁说什么（说的规则只读局面），再一起记。
+    // 说不说、矛盾的改不改，都按碰面前的见闻先问好（这些规则只读局面），按“谁说的第几条”排成表，
+    // 记的时候按位置取。
     let lore = &life.cast().lore;
-    let mut said: Vec<(Row, Row, L::Fact)> = Vec::new();
-    for (from, to) in [(a, b), (b, a)] {
-        for h in lore.of(from) {
-            if life.tells(from, to, h.fact) {
-                said.push((from, to, h.fact));
-            }
-        }
-    }
-    // 矛盾的说法改不改，也先问好（按碰面前的见闻问）。
-    let mut keeps: Vec<(Row, L::Fact)> = Vec::new();
-    for &(from, to, f) in &said {
-        if let Some(old) = lore.on(to, f.about()) {
-            let h = Heard {
-                fact: f,
-                from: Some(from),
-                at: t,
-                how: How::Told,
-            };
-            if old.fact != f && !life.revises(to, old, &h) {
-                keeps.push((to, f));
-            }
-        }
-    }
-    let new = life.cast_mut().lore.tell_claims(
+    let ask = |from: Row, to: Row| -> Vec<(bool, bool)> {
+        lore.of(from)
+            .iter()
+            .map(|h| {
+                let f = h.fact;
+                if !life.tells(from, to, f) {
+                    return (false, false);
+                }
+                let told = Heard {
+                    fact: f,
+                    from: Some(from),
+                    at: t,
+                    how: How::Told,
+                };
+                let keep = lore
+                    .on(to, f.about())
+                    .is_some_and(|old| old.fact != f && !life.revises(to, old, &told));
+                (true, keep)
+            })
+            .collect()
+    };
+    let asked = [ask(a, b), ask(b, a)];
+    let new = life.cast_mut().lore.tell_each(
         a,
         b,
         t,
-        |from, to, f| said.contains(&(from, to, f)),
-        |to, _, n| !keeps.contains(&(to, n.fact)),
+        |(side, i), _, _, _| asked[side][i].0,
+        |(side, i), _, _, _| !asked[side][i].1,
     );
     let mut woke = Vec::with_capacity(new.len());
     for (to, fact, r) in new {

@@ -30,7 +30,7 @@ pub fn value<V: Vocab, W: World<V> + ?Sized>(w: &W, leaf: Leaf<V>) -> Option<i64
     match leaf {
         Leaf::Read(r) => w.read(r),
         Leaf::Other(r, q) => w.read_as(r, q),
-        Leaf::Count(c) => Some(w.counts().get(&c.event).copied().unwrap_or(0) as i64),
+        Leaf::Count(c) => Some(w.counts().get(c.event) as i64),
         Leaf::Event(f) => w.at_hand(f),
     }
 }

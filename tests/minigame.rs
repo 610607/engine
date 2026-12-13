@@ -654,9 +654,9 @@ fn the_farm_plays_by_its_rules() {
 
     // 苗在 60、120、180 秒长：第一棵 120 秒熟，150 秒收；另两棵 180 秒熟，210 秒收。
     clock::advance(&mut s, 150);
-    assert_eq!(s.done.get(&Happened::Harvested), Some(&1));
+    assert_eq!(s.done.get(Happened::Harvested), 1);
     clock::advance(&mut s, 210);
-    assert_eq!(s.done.get(&Happened::Harvested), Some(&3));
+    assert_eq!(s.done.get(Happened::Harvested), 3);
     // 收满三回：第三回退一颗种子，240 秒又种上。
     assert_eq!(stock(&s, "seed"), 1);
     let wheat_at_210 = stock(&s, "wheat");
@@ -669,8 +669,8 @@ fn the_farm_plays_by_its_rules() {
     assert_eq!(stock(&s, "wheat"), wheat_at_210 - 4 * sold);
     assert_eq!(stock(&s, "coin"), 5 * sold);
     // 没有条件数的事件不记。
-    assert_eq!(s.done.get(&Happened::Planted), None);
-    assert_eq!(s.done.get(&Happened::Sold), None);
+    assert_eq!(s.done.get(Happened::Planted), 0);
+    assert_eq!(s.done.get(Happened::Sold), 0);
 }
 
 fn grow_reading() -> Reading<Farm> {
