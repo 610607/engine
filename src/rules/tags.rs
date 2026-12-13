@@ -120,8 +120,20 @@ impl Bag {
 
     /// 设成正好 `n` 层（压到 0 和上限之间；0 是摘掉）。互斥组照 [`Bag::add`]。返回原来几层。
     pub fn set(&mut self, r: &impl TagRules, tag: u32, n: i32) -> i32 {
-        let was = self.drain(tag);
-        if n > 0 {
+        let Ok(i) = self.at(tag) else {
+            if n > 0 {
+                self.add(r, tag, n);
+            }
+            return 0;
+        };
+        let was = self.items[i].1;
+        if n <= 0 {
+            self.items.remove(i);
+        } else if r.group(tag).is_none() {
+            // 已经带着、又不在互斥组里：原地改层数，不用先摘再插。
+            self.items[i].1 = n.min(r.cap(tag).max(1));
+        } else {
+            self.items.remove(i);
             self.add(r, tag, n);
         }
         was
@@ -234,5 +246,30 @@ mod tests {
         assert!(!b.has(5));
         let s = serde_json::to_string(&b).unwrap();
         assert_eq!(serde_json::from_str::<Bag>(&s).unwrap(), b);
+    }
+
+    /// 设层数和“先摘掉再加”一样（原地改只是快）。
+    #[test]
+    fn set_matches_drain_then_add() {
+        struct Odd;
+        impl TagRules for Odd {
+            fn cap(&self, tag: u32) -> i32 {
+                1 + tag as i32 % 4
+            }
+            fn group(&self, tag: u32) -> Option<u32> {
+                (tag % 3 == 0).then_some(0)
+            }
+        }
+        let mut rng = crate::kernel::rng::Rng::new(3);
+        let (mut a, mut b) = (Bag::new(), Bag::new());
+        for _ in 0..5_000 {
+            let (tag, n) = (rng.below(9), rng.range(-1, 7));
+            let was = a.set(&Odd, tag, n);
+            let old = b.drain(tag);
+            if n > 0 {
+                b.add(&Odd, tag, n);
+            }
+            assert_eq!((was, &a), (old, &b));
+        }
     }
 }

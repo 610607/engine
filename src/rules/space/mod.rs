@@ -48,73 +48,140 @@ pub trait Graph {
     fn enter(&self, v: usize) -> Option<Self::Cost>;
 }
 
-/// 从起点出发，按花费由小到大定下每个能到的点（花费一样，下标小的先定）。`start` 是每个起点
-/// 和到它为止已经花了多少；`stop` 在定下某个点时返回 true 就停。返回每个点的花费和上一个点。
-fn settle<G: Graph>(
-    g: &G,
-    start: impl IntoIterator<Item = (usize, G::Cost)>,
-    mut stop: impl FnMut(usize, G::Cost) -> bool,
-) -> (Vec<Option<G::Cost>>, Vec<Option<usize>>) {
-    let n = g.size();
-    let mut best: Vec<Option<G::Cost>> = vec![None; n];
-    let mut prev: Vec<Option<usize>> = vec![None; n];
-    let mut heap = BinaryHeap::new();
-    for (v, cost) in start {
-        if best[v].is_none_or(|b| cost < b) {
-            best[v] = Some(cost);
-            prev[v] = None;
-            heap.push(Reverse((cost, v)));
+/// 找路的草稿：每个点的花费、上一个点和待办的堆。留着反复用（[`Search::reach`]、
+/// [`Search::shortest`]），每次查只碰走到的点，不按整张图的大小重新分配。图大、查得勤时用它；
+/// 偶尔查一次直接用 [`reach`]、[`shortest`]。结果和它们一样。
+#[derive(Clone, Debug)]
+pub struct Search<C> {
+    /// 第几次查。`seen[v] == round` 才说明 `best[v]`、`prev[v]` 是这一次的。
+    round: u32,
+    seen: Vec<u32>,
+    best: Vec<C>,
+    prev: Vec<u32>,
+    heap: BinaryHeap<Reverse<(C, usize)>>,
+    out: Vec<(usize, C)>,
+}
+
+/// 没有上一个点（起点）。
+const NONE: u32 = u32::MAX;
+
+impl<C: Copy + Ord + Add<Output = C> + Default> Default for Search<C> {
+    fn default() -> Self {
+        Search {
+            round: 0,
+            seen: Vec::new(),
+            best: Vec::new(),
+            prev: Vec::new(),
+            heap: BinaryHeap::new(),
+            out: Vec::new(),
         }
     }
-    while let Some(Reverse((cost, u))) = heap.pop() {
-        if best[u] != Some(cost) {
-            continue;
+}
+
+impl<C: Copy + Ord + Add<Output = C> + Default> Search<C> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn best(&self, v: usize) -> Option<C> {
+        (self.seen[v] == self.round).then(|| self.best[v])
+    }
+
+    /// 从起点出发，按花费由小到大定下每个能到的点（花费一样，下标小的先定）。`start` 是每个起点
+    /// 和到它为止已经花了多少；`stop` 在定下某个点时返回 true 就停。
+    fn settle<G: Graph<Cost = C>>(
+        &mut self,
+        g: &G,
+        start: impl IntoIterator<Item = (usize, C)>,
+        mut stop: impl FnMut(usize, C) -> bool,
+    ) {
+        let n = g.size();
+        if self.seen.len() != n || self.round == u32::MAX {
+            self.seen.clear();
+            self.seen.resize(n, 0);
+            self.best.resize(n, C::default());
+            self.prev.resize(n, NONE);
+            self.round = 0;
         }
-        if stop(u, cost) {
-            break;
+        self.round += 1;
+        self.heap.clear();
+        for (v, cost) in start {
+            if self.best(v).is_none_or(|b| cost < b) {
+                self.seen[v] = self.round;
+                self.best[v] = cost;
+                self.prev[v] = NONE;
+                self.heap.push(Reverse((cost, v)));
+            }
         }
-        for v in g.neighbors(u) {
-            let Some(step) = g.enter(v) else { continue };
-            let c = cost + step;
-            if best[v].is_none_or(|b| c < b) {
-                best[v] = Some(c);
-                prev[v] = Some(u);
-                heap.push(Reverse((c, v)));
+        while let Some(Reverse((cost, u))) = self.heap.pop() {
+            if self.best(u) != Some(cost) {
+                continue;
+            }
+            if stop(u, cost) {
+                break;
+            }
+            for v in g.neighbors(u) {
+                let Some(step) = g.enter(v) else { continue };
+                let c = cost + step;
+                if self.best(v).is_none_or(|b| c < b) {
+                    self.seen[v] = self.round;
+                    self.best[v] = c;
+                    self.prev[v] = u as u32;
+                    self.heap.push(Reverse((c, v)));
+                }
             }
         }
     }
-    (best, prev)
+
+    /// 同 [`shortest`]。
+    pub fn shortest<G: Graph<Cost = C>>(
+        &mut self,
+        g: &G,
+        sources: &[usize],
+        target: usize,
+    ) -> Option<Vec<usize>> {
+        let start = sources.iter().filter_map(|&v| Some((v, g.enter(v)?)));
+        self.settle(g, start, |u, _| u == target);
+        self.best(target)?;
+        let mut out = vec![target];
+        let mut at = target;
+        while self.prev[at] != NONE {
+            at = self.prev[at] as usize;
+            out.push(at);
+        }
+        out.reverse();
+        Some(out)
+    }
+
+    /// 同 [`reach`]，结果借到下一次查之前。
+    pub fn reach<G: Graph<Cost = C>>(&mut self, g: &G, from: &[usize], budget: C) -> &[(usize, C)] {
+        let mut out = std::mem::take(&mut self.out);
+        out.clear();
+        self.settle(g, from.iter().map(|&v| (v, C::default())), |u, c| {
+            if c > budget {
+                return true;
+            }
+            out.push((u, c));
+            false
+        });
+        self.out = out;
+        &self.out
+    }
 }
 
 /// 从 `sources` 之一走到 `target` 花得最少的路：每个起点算已经走进去了一步（花费是走进它的
 /// 花费，走不进去的起点不算），路上的点按顺序，第一个是起点，最后一个是 `target`。到不了是
 /// `None`。
 pub fn shortest<G: Graph>(g: &G, sources: &[usize], target: usize) -> Option<Vec<usize>> {
-    let start = sources.iter().filter_map(|&v| Some((v, g.enter(v)?)));
-    let (best, prev) = settle(g, start, |u, _| u == target);
-    best[target]?;
-    let mut out = vec![target];
-    let mut at = target;
-    while let Some(p) = prev[at] {
-        out.push(p);
-        at = p;
-    }
-    out.reverse();
-    Some(out)
+    Search::new().shortest(g, sources, target)
 }
 
 /// 从 `from` 出发（站着的点不花），花费不超过 `budget` 能到的点和到那里的花费，按定下的先后
 /// （花费由小到大，一样时下标小的先）。起点自己在最前面。
 pub fn reach<G: Graph>(g: &G, from: &[usize], budget: G::Cost) -> Vec<(usize, G::Cost)> {
-    let mut out = Vec::new();
-    settle(g, from.iter().map(|&v| (v, G::Cost::default())), |u, c| {
-        if c > budget {
-            return true;
-        }
-        out.push((u, c));
-        false
-    });
-    out
+    let mut s = Search::new();
+    s.reach(g, from, budget);
+    s.out
 }
 
 /// 一层一层往外找的结果（[`breadth`]）：每个找到的点是从哪个点走过去的、在第几层。
@@ -260,5 +327,56 @@ mod tests {
         // 0 起步：1 花 1，2 是泥地再花 2（共 3），3 共 4。
         assert_eq!(reach(&g, &[0], 3), vec![(0, 0), (1, 1), (2, 3)]);
         assert_eq!(reach(&g, &[0], 0), vec![(0, 0)]);
+    }
+
+    /// 一块草稿反复用，和每次新开一块查出来的一样（换了图的大小也行）。
+    #[test]
+    fn a_reused_search_matches_a_fresh_one() {
+        struct Walls {
+            w: usize,
+            cost: Vec<Option<u32>>,
+        }
+        impl Graph for Walls {
+            type Cost = u32;
+            fn size(&self) -> usize {
+                self.cost.len()
+            }
+            fn neighbors(&self, u: usize) -> impl Iterator<Item = usize> {
+                let (w, n) = (self.w, self.cost.len());
+                [
+                    (u % w > 0).then(|| u - 1),
+                    (u % w + 1 < w).then(|| u + 1),
+                    u.checked_sub(w),
+                    (u + w < n).then_some(u + w),
+                ]
+                .into_iter()
+                .flatten()
+            }
+            fn enter(&self, v: usize) -> Option<u32> {
+                self.cost[v]
+            }
+        }
+        let mut rng = crate::kernel::rng::Rng::new(41);
+        let mut s = Search::new();
+        for round in 0..300 {
+            let w = 3 + rng.below(8) as usize;
+            let n = w * (2 + rng.below(8) as usize);
+            let g = Walls {
+                w,
+                cost: (0..n)
+                    .map(|_| (rng.below(4) > 0).then(|| 1 + rng.below(3)))
+                    .collect(),
+            };
+            for _ in 0..4 {
+                let (a, b) = (rng.below(n as u32) as usize, rng.below(n as u32) as usize);
+                let budget = rng.below(12);
+                assert_eq!(
+                    s.reach(&g, &[a], budget),
+                    reach(&g, &[a], budget),
+                    "{round}"
+                );
+                assert_eq!(s.shortest(&g, &[a], b), shortest(&g, &[a], b), "{round}");
+            }
+        }
     }
 }

@@ -13,7 +13,9 @@
 //! 引出的事怎么排队、办到几层，在 [`crate::rules::chain`]。
 
 use crate::data::grammar::{Hears, Kind};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 
 /// 一张句式表的订阅表：每种事件由表里哪几条句式听（下标，按表里的先后），外加常驻的那几条。
 /// 什么也不听的不进表。
@@ -184,13 +186,112 @@ where
     }
 }
 
-/// 这一轮每种事件发生了几次（只记条件式数的那几种）。
-pub type Counts<K> = BTreeMap<K, u32>;
+/// 这一轮每种事件发生了几次（只记条件式数的那几种）。按种类的下标一格一个数；存档里是
+/// “种类 → 次数”，没发生过的不写。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counts<K: Kind> {
+    n: Vec<u32>,
+    _k: PhantomData<K>,
+}
+
+impl<K: Kind> Default for Counts<K> {
+    fn default() -> Self {
+        Counts {
+            n: vec![0; K::ALL.len()],
+            _k: PhantomData,
+        }
+    }
+}
+
+impl<K: Kind> Counts<K> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 这种事件发生了几次。
+    #[inline]
+    pub fn get(&self, k: K) -> u32 {
+        self.n[k.index()]
+    }
+
+    /// 新的一轮：全部归零。
+    pub fn clear(&mut self) {
+        self.n.fill(0);
+    }
+}
+
+impl<K: Kind> Serialize for Counts<K> {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_map(
+            K::ALL
+                .iter()
+                .zip(&self.n)
+                .filter(|(_, &n)| n > 0)
+                .map(|(k, n)| (*k, *n))
+                .collect::<BTreeMap<K, u32>>(),
+        )
+    }
+}
+
+impl<'de, K: Kind> Deserialize<'de> for Counts<K> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let mut c = Counts::new();
+        for (k, n) in BTreeMap::<K, u32>::deserialize(d)? {
+            c.n[k.index()] = n;
+        }
+        Ok(c)
+    }
+}
 
 /// 记一次：`counted` 是“有条件式数这种事件”（读内容时收的订阅）。
 #[inline]
 pub fn count<K: Kind>(done: &mut Counts<K>, counted: bool, k: K) {
     if counted {
-        *done.entry(k).or_insert(0) += 1;
+        done.n[k.index()] += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    enum Ev {
+        Zed,
+        Hit,
+        Miss,
+    }
+    impl Kind for Ev {
+        const ALL: &'static [Ev] = &[Ev::Zed, Ev::Hit, Ev::Miss];
+        type Slots = [u16; 5];
+        const SLOTS: [u16; 5] = [0; 5];
+        fn index(self) -> usize {
+            self as usize
+        }
+    }
+
+    /// 存下来和“种类 → 次数”的有序表一个样：没发生过的不写，按种类的先后。
+    #[test]
+    fn counts_save_like_a_map() {
+        let mut c = Counts::new();
+        let mut map = BTreeMap::new();
+        for (on, k) in [
+            (true, Ev::Miss),
+            (true, Ev::Hit),
+            (false, Ev::Zed),
+            (true, Ev::Miss),
+        ] {
+            count(&mut c, on, k);
+            if on {
+                *map.entry(k).or_insert(0u32) += 1;
+            }
+        }
+        assert_eq!((c.get(Ev::Zed), c.get(Ev::Hit), c.get(Ev::Miss)), (0, 1, 2));
+        let text = serde_json::to_string(&c).unwrap();
+        assert_eq!(text, serde_json::to_string(&map).unwrap());
+        assert_eq!(serde_json::from_str::<Counts<Ev>>(&text).unwrap(), c);
+        c.clear();
+        assert_eq!(serde_json::to_string(&c).unwrap(), "{}");
     }
 }
