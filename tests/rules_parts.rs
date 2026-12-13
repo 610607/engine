@@ -18,6 +18,10 @@
 //!   比（交叉相乘）与先乘出来再比整数的答案一致；写成小数字符串读回来不变。
 //! - 标签袋：随便一串加、拿、清、翻页之后，和笨办法（一张表逐个改）的答案一样；层数在 1 到上限
 //!   之间；溢出等于超出的数；一个互斥组最多一个；按编号升序不重复；存读不变。
+//! - 档位和查档：随便一串写之后，档位标签等于数值所在的档；一件事里随便写几次，查档交出的正好是
+//!   首尾档不同的那些，一人一量最多一件，到的是最后的档；过去又回来不交，连着查两次第二次是空的；
+//!   带回线时在两条线之间来回永远不交；带查档点的连锁一定停，层数不超过上限，截断以后状态照样
+//!   一致；同种子跑两遍事件序列逐件相同。
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use engine::kernel::cols::Row;
@@ -26,7 +30,9 @@ use engine::kernel::geom::{Grid, Metric};
 use engine::kernel::rng::Rng;
 use engine::rules::actor::{self, Cast, Life};
 use engine::rules::agenda::Commit;
+use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
 use engine::rules::bus::Cascade;
+use engine::rules::bus::Settle;
 use engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
 use engine::rules::lasts::{self, Lasts};
 use engine::rules::ratio::{self, Ratio};
@@ -1130,5 +1136,229 @@ fn a_tag_bag_matches_the_naive_table() {
         }
         let s = serde_json::to_string(&b).unwrap();
         assert_eq!(serde_json::from_str::<Bag>(&s).unwrap(), b);
+    }
+}
+
+/// 档位的小局：几个人各有一个量（上限 100），线在 25、50（不含等号）和 80（含等号）；
+/// 档 0..3 的标签是 10..13（同一个互斥组），档 3 不带标签。
+mod banding {
+    use super::*;
+
+    pub struct R;
+    impl TagRules for R {
+        fn cap(&self, _: u32) -> i32 {
+            1
+        }
+        fn group(&self, t: u32) -> Option<u32> {
+            (10..14).contains(&t).then_some(0)
+        }
+    }
+
+    pub const TAGS: [Option<u32>; 4] = [Some(10), Some(11), Some(12), None];
+
+    pub fn scale(back: bool) -> Scale {
+        let line = |n: i64, incl: bool, b: i64| Line {
+            at: At::Part(Ratio(n * 100)),
+            incl,
+            back: back.then_some(At::Part(Ratio(b * 100))),
+        };
+        Scale {
+            lines: vec![line(25, false, 20), line(50, false, 45), line(80, true, 75)],
+        }
+    }
+
+    /// 一件事：谁、改多少。跨档的事是 `cross` 为真。
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Ev {
+        pub who: usize,
+        pub d: i64,
+        pub cross: Option<(u8, u8)>,
+    }
+
+    pub struct Game {
+        pub v: Vec<i64>,
+        pub band: Vec<u8>,
+        pub bags: Vec<Bag>,
+        pub scale: Scale,
+        pub bands: Bands<usize>,
+        pub rng: Rng,
+        pub log: Vec<(Ev, u32)>,
+        /// 这件事里每人写之前的档、写了没有（对照用）。
+        pub first: Vec<Option<u8>>,
+    }
+
+    impl Game {
+        pub fn new(n: usize, seed: u64, back: bool) -> Game {
+            let scale = scale(back);
+            let mut g = Game {
+                v: vec![100; n],
+                band: vec![0; n],
+                bags: vec![Bag::new(); n],
+                scale,
+                bands: Bands::new(),
+                rng: Rng::new(seed),
+                log: Vec::new(),
+                first: vec![None; n],
+            };
+            for i in 0..n {
+                let b = g.scale.band(100, 100, 0);
+                band::swap(&mut g.bags[i], &R, &TAGS, 0, b);
+                g.bands.wrote(i, 0, b);
+                g.band[i] = b;
+            }
+            g.bands.settle(|_| {});
+            g
+        }
+
+        /// 唯一的写入口：改数、夹取、判档、换标签、记一笔。
+        pub fn write(&mut self, who: usize, d: i64) {
+            let was = self.band[who];
+            self.first[who].get_or_insert(was);
+            self.v[who] = (self.v[who] + d).clamp(0, 100);
+            let now = self.scale.band(self.v[who], 100, was);
+            if self.bands.wrote(who, was, now) {
+                band::swap(&mut self.bags[who], &R, &TAGS, was, now);
+            }
+            self.band[who] = now;
+            self.check(who);
+        }
+
+        pub fn check(&self, who: usize) {
+            let b = self.band[who];
+            let tags: Vec<u32> = self.bags[who].keys().collect();
+            let want: Vec<u32> = TAGS[b as usize].into_iter().collect();
+            assert_eq!(tags, want, "tags follow the band");
+        }
+    }
+
+    impl Settle<Ev> for Game {
+        fn handle(&mut self, c: &mut Cascade<Ev>, e: Ev) {
+            self.log.push((e, c.depth()));
+            if e.cross.is_some() {
+                // 跨档的反应：有时把量往回拨（制造来回）。
+                if self.rng.below(2) == 0 {
+                    let d = self.rng.range(-30, 31) as i64;
+                    self.write(e.who, d);
+                }
+                return;
+            }
+            for _ in 0..self.rng.below(4) {
+                let d = self.rng.range(-40, 41) as i64;
+                self.write(e.who, d);
+            }
+            for _ in 0..self.rng.below(3) {
+                let who = self.rng.below(self.v.len() as u32) as usize;
+                c.emit(Ev {
+                    who,
+                    d: self.rng.range(-20, 21) as i64,
+                    cross: None,
+                });
+            }
+        }
+
+        fn settle(&mut self, c: &mut Cascade<Ev>) {
+            let mut out: Vec<Crossed<usize>> = Vec::new();
+            self.bands.settle(|x| out.push(x));
+            // 交出的正好是首尾档不同的，一人一件，到的是现在的档，按人排。
+            let mut want = Vec::new();
+            for (who, f) in self.first.iter_mut().enumerate() {
+                if let Some(from) = f.take() {
+                    if from != self.band[who] {
+                        want.push(Crossed {
+                            key: who,
+                            from,
+                            to: self.band[who],
+                        });
+                    }
+                }
+            }
+            assert_eq!(out, want);
+            let mut again = 0;
+            self.bands.settle(|_| again += 1);
+            assert_eq!(again, 0, "settling twice gives nothing");
+            for x in out {
+                c.emit(Ev {
+                    who: x.key,
+                    d: 0,
+                    cross: Some((x.from, x.to)),
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn bands_report_the_net_crossing_after_each_event() {
+    use banding::*;
+    for seed in 0..200 {
+        let cap = 1 + (seed % 5) as u32;
+        let mut g = Game::new(4, seed, seed % 3 == 0);
+        let mut c: Cascade<Ev> = Cascade::new(cap);
+        for _ in 0..30 {
+            // 顶层一段：先写几下，再发一件“打中了”。
+            let who = g.rng.below(4) as usize;
+            for _ in 0..g.rng.below(3) {
+                let d = g.rng.range(-50, 51) as i64;
+                g.write(who, d);
+            }
+            c.run_settled(
+                Ev {
+                    who,
+                    d: 0,
+                    cross: None,
+                },
+                &mut g,
+            );
+            assert!(!c.busy());
+            assert!(g.log.iter().all(|&(_, d)| d >= 1 && d <= cap));
+            for i in 0..4 {
+                g.check(i);
+                assert_eq!(g.band[i], g.scale.band(g.v[i], 100, g.band[i]));
+            }
+        }
+        // 跨档的事总是比引它的深一层：日志里第 d 层的跨档前面一定有第 d - 1 层的事。
+        for (k, &(e, d)) in g.log.iter().enumerate() {
+            if e.cross.is_some() && d > 1 {
+                assert!(g.log[..k].iter().any(|&(_, dd)| dd == d - 1));
+            }
+        }
+        // 同种子再跑一遍，一模一样。
+        let mut h = Game::new(4, seed, seed % 3 == 0);
+        let mut c2: Cascade<Ev> = Cascade::new(cap);
+        for _ in 0..30 {
+            let who = h.rng.below(4) as usize;
+            for _ in 0..h.rng.below(3) {
+                let d = h.rng.range(-50, 51) as i64;
+                h.write(who, d);
+            }
+            c2.run_settled(
+                Ev {
+                    who,
+                    d: 0,
+                    cross: None,
+                },
+                &mut h,
+            );
+        }
+        assert_eq!(g.log, h.log);
+        assert_eq!(c.cut(), c2.cut());
+    }
+}
+
+/// 带回线时，在回线和线之间来回动永远不换档、不报。
+#[test]
+fn hysteresis_never_reports_between_the_lines() {
+    let s = banding::scale(true);
+    let mut rng = Rng::new(5);
+    let mut b = Bands::new();
+    // 从 60 出发（档 2），在 46..=79 之间乱动：线 50 的回线是 45，线 80 还没到。
+    let mut band = s.band(60, 100, 0);
+    assert_eq!(band, 2);
+    for _ in 0..1000 {
+        let v = rng.range(46, 79) as i64;
+        let now = s.band(v, 100, band);
+        assert!(!b.wrote(0u8, band, now));
+        band = now;
+        b.settle(|_| panic!("no crossing between the lines"));
     }
 }
