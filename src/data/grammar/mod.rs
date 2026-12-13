@@ -18,7 +18,7 @@ pub mod sentence;
 pub mod sides;
 pub mod verb;
 
-pub use cond::{Cmp, Condition, Counted, Leaf, Reading};
+pub use cond::{Cmp, Condition, Counted, Leaf, Reading, Rhs};
 pub use event::{Event, Hears, Kind};
 pub use footprint::{Footprint, Overlap, Touches};
 pub use verb::{Verb, VerbSpec};

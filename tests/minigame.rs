@@ -246,7 +246,9 @@ const CONTENT: &str = r#"{
       {"when": {"every": 30},
        "if": {"all": [{"read": "res", "id": "seed", "at_least": 1}, {"read": "growing", "below": 3}]},
        "do": [{"verb": "plant"}]},
-      {"when": {"every": 30}, "if": {"read": "ripe", "at_least": 1}, "do": [{"verb": "harvest"}]},
+      {"when": {"every": 30},
+       "if": {"all": [{"read": "ripe", "at_least": 1}, {"read": "ripe", "at_least": {"of": "growing", "x": "0.3"}}]},
+       "do": [{"verb": "harvest"}]},
       {"when": {"every": 120}, "if": {"read": "res", "id": "wheat", "at_least": 4},
        "do": [{"verb": "sell", "n": 4}]},
       {"when": "harvested", "if": {"count": "harvested", "at_least": 3},
@@ -464,12 +466,12 @@ impl Hall<'static, Happened> for Crowd {
 }
 
 impl World<Farm> for FarmState {
-    fn read(&self, r: &Reading<Farm>) -> Option<i32> {
+    fn read(&self, r: &Reading<Farm>) -> Option<i64> {
         let ripe = content().ripe_age;
         Some(match r.q {
-            Qty::Res => self.stock[res(r.id.as_deref()?)] as i32,
-            Qty::Growing => self.crops().count() as i32,
-            Qty::Ripe => self.crops().filter(|c| c.state.age >= ripe).count() as i32,
+            Qty::Res => self.stock[res(r.id.as_deref()?)],
+            Qty::Growing => self.crops().count() as i64,
+            Qty::Ripe => self.crops().filter(|c| c.state.age >= ripe).count() as i64,
         })
     }
 
@@ -645,6 +647,54 @@ fn grow_reading() -> Reading<Farm> {
         Condition::Read(r) => r,
         _ => unreachable!(),
     }
+}
+
+/// 和另一个量的几成比（门①）：交叉相乘，不做除法；`count` 只能和数比；写出来再读回来一样。
+#[test]
+fn a_reading_compares_with_a_part_of_another() {
+    use engine::data::grammar::{Cmp, Rhs};
+    use engine::kernel::ratio::Ratio;
+    let c: Condition<Farm> =
+        serde_json::from_str(r#"{"read": "ripe", "at_least": {"of": "growing", "x": "0.5"}}"#)
+            .unwrap();
+    let Condition::Read(r) = &c else { panic!() };
+    assert_eq!(r.cmp, Cmp::AtLeast);
+    assert_eq!(
+        r.rhs,
+        Rhs::Part {
+            of: Qty::Growing,
+            x: Ratio(5_000)
+        }
+    );
+    assert_eq!(c.reads().collect::<Vec<_>>(), vec![Qty::Ripe, Qty::Growing]);
+    let back: Condition<Farm> = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+    assert_eq!(back, c);
+    // 熟 1、长 3：1 < 1.5；熟 2、长 3：2 ≥ 1.5；熟 1、长 2：1 ≥ 1（等号算）。
+    let holds = |ripe: i64, growing: i64| {
+        c.holds(&mut |l| match l {
+            engine::data::grammar::Leaf::Read(_) => Some(ripe),
+            engine::data::grammar::Leaf::Other(_, Qty::Growing) => Some(growing),
+            _ => None,
+        })
+    };
+    assert!(!holds(1, 3));
+    assert!(holds(2, 3));
+    assert!(holds(1, 2));
+    assert_eq!(c.need(), 1);
+    assert!(serde_json::from_str::<Condition<Farm>>(
+        r#"{"count": "harvested", "at_least": {"of": "growing", "x": "0.5"}}"#
+    )
+    .is_err());
+    assert!(
+        serde_json::from_str::<Condition<Farm>>(
+            r#"{"read": "ripe", "at_least": {"of": "growing", "x": 0.5}}"#
+        )
+        .is_err(),
+        "a ratio is a string or a whole number of ten-thousandths, never a float"
+    );
+    // 大数：读数是 i64。
+    let big: Condition<Farm> = Condition::at_least(Qty::Res, 4_800_000_000_000);
+    assert!(big.holds(&mut |_| Some(4_800_000_000_001)));
 }
 
 #[test]

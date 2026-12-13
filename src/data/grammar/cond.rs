@@ -6,7 +6,10 @@
 //! - 组合：`{"all": [...]}`、`{"any": [...]}`、`{"not": {...}}`；
 //! - 读一个量和一个数比：`{"read": "<量>", "at_least": 4}`，量的名字是游戏登记的
 //!   （[`Vocab::Qty`]），参数（`of` 对谁读、`tag`、`tile`、`id`）看量要什么，比较是
-//!   `at_least`、`at_most`、`below`、`above` 里的一个；
+//!   `at_least`、`at_most`、`below`、`above` 里的一个；读数是 `i64`；
+//! - 读一个量和**另一个量的几成**比（门①）：`{"read": "hp", "at_most": {"of": "hp_max", "x": "0.5"}}`。
+//!   另一个量用同样的参数（`of`、`tag`、`tile`、`id`）读，比的时候交叉相乘（[`Ratio::cmp_part`]），
+//!   不做除法；
 //! - 某种事件发生过几次：`{"count": "<事件>", "at_least": 5}`，事件种类是游戏登记的
 //!   （[`Vocab::Kind`]），计数由规则层的事件总线（`rules::bus`）记；
 //! - 眼前这件事：`{"event": {...}}`，里面写什么由游戏定（[`Vocab::Filter`]）。
@@ -16,7 +19,9 @@
 
 use super::Vocab;
 use crate::kernel::geom::Cell;
+use crate::kernel::ratio::Ratio;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::cmp::Ordering;
 
 /// 和一个数怎么比。
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -32,17 +37,22 @@ pub enum Cmp {
 }
 
 impl Cmp {
-    pub fn test(self, v: i32, n: i32) -> bool {
+    pub fn test(self, v: i64, n: i64) -> bool {
+        self.holds(v.cmp(&n))
+    }
+
+    /// 左边比右边小、相等、大时成不成立。
+    pub fn holds(self, o: Ordering) -> bool {
         match self {
-            Cmp::AtLeast => v >= n,
-            Cmp::AtMost => v <= n,
-            Cmp::Below => v < n,
-            Cmp::Above => v > n,
+            Cmp::AtLeast => o != Ordering::Less,
+            Cmp::AtMost => o != Ordering::Greater,
+            Cmp::Below => o == Ordering::Less,
+            Cmp::Above => o == Ordering::Greater,
         }
     }
 
     /// 一群里拿谁来比：往上比取最大的，往下比取最小的（“有人满足”）。
-    pub fn pick(self, vs: impl Iterator<Item = i32>) -> Option<i32> {
+    pub fn pick(self, vs: impl Iterator<Item = i64>) -> Option<i64> {
         match self {
             Cmp::AtLeast | Cmp::Above => vs.max(),
             Cmp::AtMost | Cmp::Below => vs.min(),
@@ -50,7 +60,26 @@ impl Cmp {
     }
 }
 
-/// 读一个量和一个数比。`tile` 是一个位置（下标；内容里怎么写由 [`Vocab::place`] 认）。
+/// 比较的右边：一个数，或者另一个量的几成（门①）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Rhs<V: Vocab> {
+    /// 一个数。
+    N(i64),
+    /// 另一个量 `of`（参数和左边一样）乘 `x`：`{"of": "hp_max", "x": "0.5"}`。
+    Part { of: V::Qty, x: Ratio },
+}
+
+impl<V: Vocab> Rhs<V> {
+    /// 右边是一个数时是几。
+    pub fn n(&self) -> Option<i64> {
+        match self {
+            Rhs::N(n) => Some(*n),
+            Rhs::Part { .. } => None,
+        }
+    }
+}
+
+/// 读一个量和右边比。`tile` 是一个位置（下标；内容里怎么写由 [`Vocab::place`] 认）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading<V: Vocab> {
     pub q: V::Qty,
@@ -59,7 +88,7 @@ pub struct Reading<V: Vocab> {
     pub tile: Option<Cell>,
     pub id: Option<String>,
     pub cmp: Cmp,
-    pub n: i32,
+    pub rhs: Rhs<V>,
 }
 
 /// 某种事件发生过几次，和一个数比。
@@ -67,7 +96,7 @@ pub struct Reading<V: Vocab> {
 pub struct Counted<V: Vocab> {
     pub event: V::Kind,
     pub cmp: Cmp,
-    pub n: i32,
+    pub n: i64,
 }
 
 /// 条件式。
@@ -87,6 +116,8 @@ pub enum Condition<V: Vocab> {
 #[derive(Clone, Copy, Debug)]
 pub enum Leaf<'a, V: Vocab> {
     Read(&'a Reading<V>),
+    /// 用这一样的参数读另一个量（右边是“另一个量的几成”时）。
+    Other(&'a Reading<V>, V::Qty),
     Count(&'a Counted<V>),
     /// 读出来是 1（是这件事）或 0。
     Event(&'a V::Filter),
@@ -94,14 +125,24 @@ pub enum Leaf<'a, V: Vocab> {
 
 impl<V: Vocab> Condition<V> {
     /// 成立没有。`value` 给每一样底下的读数（`None`：没有可读的，比如一个人也没有）。
-    pub fn holds(&self, value: &mut dyn FnMut(Leaf<V>) -> Option<i32>) -> bool {
+    pub fn holds(&self, value: &mut dyn FnMut(Leaf<V>) -> Option<i64>) -> bool {
         match self {
             Condition::Always => true,
             Condition::Never => false,
             Condition::All(xs) => xs.iter().all(|x| x.holds(value)),
             Condition::Any(xs) => xs.iter().any(|x| x.holds(value)),
             Condition::Not(x) => !x.holds(value),
-            Condition::Read(r) => value(Leaf::Read(r)).is_some_and(|v| r.cmp.test(v, r.n)),
+            Condition::Read(r) => {
+                let Some(v) = value(Leaf::Read(r)) else {
+                    return false;
+                };
+                match r.rhs {
+                    Rhs::N(n) => r.cmp.test(v, n),
+                    Rhs::Part { of, x } => {
+                        value(Leaf::Other(r, of)).is_some_and(|m| r.cmp.holds(x.cmp_part(v, m)))
+                    }
+                }
+            }
             Condition::Count(c) => value(Leaf::Count(c)).is_some_and(|v| c.cmp.test(v, c.n)),
             Condition::Event(e) => value(Leaf::Event(e)).is_some_and(|v| v >= 1),
         }
@@ -110,33 +151,37 @@ impl<V: Vocab> Condition<V> {
     /// 进度 (有, 要)，“有”不超过“要”；`never` 是 None。往上数的读数和计数（`at_least`）给
     /// 读数和门槛；别的比法、事件和“不”只给成立没有（1/1 或 0/1）；`all` 给成立了几项、一共
     /// 几项；`any` 给成立没有。
-    pub fn progress(&self, value: &mut dyn FnMut(Leaf<V>) -> Option<i32>) -> Option<(i32, i32)> {
-        let flag = |b: bool| Some((b as i32, 1));
+    /// 右边是另一个量的几成时只给成立没有。
+    pub fn progress(&self, value: &mut dyn FnMut(Leaf<V>) -> Option<i64>) -> Option<(i64, i64)> {
+        let flag = |b: bool| Some((b as i64, 1));
         match self {
             Condition::Never => None,
             Condition::Always => flag(true),
-            Condition::Read(r) if r.cmp == Cmp::AtLeast => {
+            Condition::Read(r) if r.cmp == Cmp::AtLeast && r.rhs.n().is_some() => {
+                let n = r.rhs.n().unwrap();
                 let v = value(Leaf::Read(r)).unwrap_or(0);
-                Some((v.min(r.n), r.n))
+                Some((v.min(n), n))
             }
             Condition::Count(c) if c.cmp == Cmp::AtLeast => {
                 let v = value(Leaf::Count(c)).unwrap_or(0);
                 Some((v.min(c.n), c.n))
             }
             Condition::All(xs) => {
-                let have = xs.iter().filter(|x| x.holds(value)).count() as i32;
-                Some((have, xs.len() as i32))
+                let have = xs.iter().filter(|x| x.holds(value)).count() as i64;
+                Some((have, xs.len() as i64))
             }
             _ => flag(self.holds(value)),
         }
     }
 
     /// 要多少（和 [`Condition::progress`] 的“要”一样），不读局面。
-    pub fn need(&self) -> i32 {
+    pub fn need(&self) -> i64 {
         match self {
-            Condition::Read(r) if r.cmp == Cmp::AtLeast => r.n,
+            Condition::Read(r) if r.cmp == Cmp::AtLeast && r.rhs.n().is_some() => {
+                r.rhs.n().unwrap()
+            }
             Condition::Count(c) if c.cmp == Cmp::AtLeast => c.n,
-            Condition::All(xs) => xs.len() as i32,
+            Condition::All(xs) => xs.len() as i64,
             _ => 1,
         }
     }
@@ -164,13 +209,19 @@ impl<V: Vocab> Condition<V> {
         })
     }
 
-    /// 底下读的量（`read`，按先根后子的顺序，不去重）。`count` 读的是事件总线的计数，
-    /// `event` 读眼前这件事，都不是量，不在里面。
+    /// 底下读的量（`read`，按先根后子的顺序，不去重；右边是另一个量的，跟在左边后面）。
+    /// `count` 读的是事件总线的计数，`event` 读眼前这件事，都不是量，不在里面。
     pub fn reads(&self) -> impl Iterator<Item = V::Qty> + '_ {
-        self.walk().into_iter().filter_map(|c| match c {
-            Condition::Read(r) => Some(r.q),
-            _ => None,
-        })
+        self.walk()
+            .into_iter()
+            .flat_map(|c| match c {
+                Condition::Read(r) => match r.rhs {
+                    Rhs::N(_) => [Some(r.q), None],
+                    Rhs::Part { of, .. } => [Some(r.q), Some(of)],
+                },
+                _ => [None, None],
+            })
+            .flatten()
     }
 
     /// 底下点名的标签。
@@ -201,7 +252,7 @@ impl<V: Vocab> Condition<V> {
     }
 
     /// `n` 以上（一个量）。
-    pub fn at_least(q: V::Qty, n: i32) -> Condition<V> {
+    pub fn at_least(q: V::Qty, n: i64) -> Condition<V> {
         Condition::Read(Reading {
             q,
             of: None,
@@ -209,13 +260,43 @@ impl<V: Vocab> Condition<V> {
             tile: None,
             id: None,
             cmp: Cmp::AtLeast,
-            n,
+            rhs: Rhs::N(n),
         })
     }
 }
 
 // ---------------------------------------------------------------------------
 // 写法（JSON）
+
+/// 写法里的右边：一个数，或 `{"of": 量, "x": 倍率}`。
+#[derive(Serialize, Deserialize)]
+#[serde(untagged, bound = "")]
+enum RawRhs<V: Vocab> {
+    N(i64),
+    Part(RawPart<V>),
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields, bound = "")]
+struct RawPart<V: Vocab> {
+    of: V::Qty,
+    x: Ratio,
+}
+
+impl<V: Vocab> RawRhs<V> {
+    fn of(r: &Rhs<V>) -> RawRhs<V> {
+        match *r {
+            Rhs::N(n) => RawRhs::N(n),
+            Rhs::Part { of, x } => RawRhs::Part(RawPart { of, x }),
+        }
+    }
+    fn rhs(self) -> Rhs<V> {
+        match self {
+            RawRhs::N(n) => Rhs::N(n),
+            RawRhs::Part(p) => Rhs::Part { of: p.of, x: p.x },
+        }
+    }
+}
 
 /// 内容里的一个条件式：一个词（`always`、`never`），或者一个对象。
 #[derive(Serialize, Deserialize)]
@@ -246,13 +327,13 @@ struct Raw<V: Vocab> {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    at_least: Option<i32>,
+    at_least: Option<RawRhs<V>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    at_most: Option<i32>,
+    at_most: Option<RawRhs<V>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    below: Option<i32>,
+    below: Option<RawRhs<V>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    above: Option<i32>,
+    above: Option<RawRhs<V>>,
 }
 
 fn place_opt<'de, V: Vocab, D: Deserializer<'de>>(d: D) -> Result<Option<Cell>, D::Error> {
@@ -291,7 +372,7 @@ impl<V: Vocab> Raw<V> {
                 "a condition is exactly one of read, count, event, all, any, not".to_string(),
             );
         }
-        let cmps: Vec<(Cmp, i32)> = [
+        let cmps: Vec<(Cmp, RawRhs<V>)> = [
             (Cmp::AtLeast, self.at_least),
             (Cmp::AtMost, self.at_most),
             (Cmp::Below, self.below),
@@ -308,16 +389,17 @@ impl<V: Vocab> Raw<V> {
         if self.count.is_some() && (params || self.id.is_some()) {
             return Err("count takes only a comparison".into());
         }
-        let cmp = || -> Result<(Cmp, i32), String> {
-            match cmps.as_slice() {
-                [c] => Ok(*c),
+        let mut cmps = cmps;
+        let mut cmp = || -> Result<(Cmp, Rhs<V>), String> {
+            match (cmps.pop(), cmps.is_empty()) {
+                (Some((c, r)), true) => Ok((c, r.rhs())),
                 _ => {
                     Err("read and count take exactly one of at_least, at_most, below, above".into())
                 }
             }
         };
         Ok(if let Some(q) = self.read {
-            let (cmp, n) = cmp()?;
+            let (cmp, rhs) = cmp()?;
             Condition::Read(Reading {
                 q,
                 of: self.of,
@@ -325,10 +407,13 @@ impl<V: Vocab> Raw<V> {
                 tile: self.tile,
                 id: self.id,
                 cmp,
-                n,
+                rhs,
             })
         } else if let Some(event) = self.count {
-            let (cmp, n) = cmp()?;
+            let (cmp, rhs) = cmp()?;
+            let Rhs::N(n) = rhs else {
+                return Err("count compares with a number, not with a part of another".into());
+            };
             Condition::Count(Counted { event, cmp, n })
         } else if let Some(e) = self.event {
             Condition::Event(e)
@@ -342,7 +427,7 @@ impl<V: Vocab> Raw<V> {
     }
 
     fn of(c: &Condition<V>) -> Raw<V> {
-        let with = |cmp: Cmp, n: i32, mut r: Raw<V>| {
+        let with = |cmp: Cmp, n: RawRhs<V>, mut r: Raw<V>| {
             match cmp {
                 Cmp::AtLeast => r.at_least = Some(n),
                 Cmp::AtMost => r.at_most = Some(n),
@@ -371,7 +456,7 @@ impl<V: Vocab> Raw<V> {
             },
             Condition::Count(x) => with(
                 x.cmp,
-                x.n,
+                RawRhs::N(x.n),
                 Raw {
                     count: Some(x.event),
                     ..Raw::empty()
@@ -379,7 +464,7 @@ impl<V: Vocab> Raw<V> {
             ),
             Condition::Read(r) => with(
                 r.cmp,
-                r.n,
+                RawRhs::of(&r.rhs),
                 Raw {
                     read: Some(r.q),
                     of: r.of,
