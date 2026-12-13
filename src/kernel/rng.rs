@@ -112,4 +112,16 @@ mod tests {
         let again: Vec<u32> = (0..4).map(|_| r2.below(1000)).collect();
         assert_eq!(first, again);
     }
+
+    #[test]
+    fn matches_tower_js() {
+        // prototypes/dungeon-tower/web/engine.js 的 splitmix64 照抄这个算法（#653），这几个数两边要一样。
+        let mut r = Rng::new(7);
+        assert_eq!(r.next_u64(), 0xec77_9c36_93f8_8501);
+        assert_eq!(r.next_u64(), 0xfed9_eeb4_936d_e39d);
+        assert_eq!(r.next_u64(), 0x6f9f_b04b_092b_d30a);
+        let mut r = Rng::new(7);
+        let v: Vec<u32> = (0..5).map(|_| r.below(10)).collect();
+        assert_eq!(v, [9, 9, 4, 1, 0]);
+    }
 }
