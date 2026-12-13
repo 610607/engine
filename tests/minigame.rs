@@ -16,18 +16,18 @@
 //! （`data::grammar::cond` + `rules::cond`）、句式的壳（`data::grammar::sentence`）、量、动词（`rules::verb`）、定时句式
 //! （`rules::sched`）。本地化层只在存档读不了时给报错的文字（`kernel::save` 用它）。
 
-use idle_engine::data::grammar::sentence::{Part, Sentence};
-use idle_engine::data::grammar::{
+use engine::data::grammar::sentence::{Part, Sentence};
+use engine::data::grammar::{
     Condition, Counted, Event, Footprint, Hears, Kind, Overlap, Reading, Touches, Verb, VerbSpec,
     Vocab,
 };
-use idle_engine::kernel::clock::{self, Timeline};
-use idle_engine::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
-use idle_engine::kernel::rng::Rng;
-use idle_engine::kernel::save::{self, Saved};
-use idle_engine::rules::bus::{self, Counts, Hall, Subs};
-use idle_engine::rules::cond::{self, World};
-use idle_engine::rules::{place, sched, verb};
+use engine::kernel::clock::{self, Timeline};
+use engine::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
+use engine::kernel::rng::Rng;
+use engine::kernel::save::{self, Saved};
+use engine::rules::bus::{self, Counts, Hall, Subs};
+use engine::rules::cond::{self, World};
+use engine::rules::{place, sched, verb};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 

@@ -17,12 +17,12 @@
 //! 出价被拒时花被动点起反应（激将）；同一个技能对不同性格的人结果不同（虚荣的吃奉承、精明的
 //! 看穿，胆小的怕威吓、骄傲的被惹恼），写在一张反应表里，读法是 `rules::react`。
 
-use idle_engine::data::grammar::meet::Meet;
-use idle_engine::rules::contest::{Limit, Points};
-use idle_engine::rules::react::{self, Count};
-use idle_engine::rules::turns;
-use idle_engine::rules::turns::{Beat, Decide, Flow, Question, Session, Turns};
-use idle_engine::rules::turns::{Preset, Replay};
+use engine::data::grammar::meet::Meet;
+use engine::rules::contest::{Limit, Points};
+use engine::rules::react::{self, Count};
+use engine::rules::turns;
+use engine::rules::turns::{Beat, Decide, Flow, Question, Session, Turns};
+use engine::rules::turns::{Preset, Replay};
 use serde::Deserialize;
 
 /// 一个商人。

@@ -1,0 +1,25 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2021"
+description = "不认识任何一个游戏的引擎：本地化、引擎层、句式的格式、规则层。"
+publish = false
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[build-dependencies]
+serde_json = "1"
+
+# 用的游戏照这一档编测试（`--profile fast`），这里留同一档，结果和 release 一样。
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = false
+codegen-units = 256
+incremental = true
+panic = "unwind"
+
+[profile.fast.package."*"]
+opt-level = 2

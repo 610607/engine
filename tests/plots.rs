@@ -10,10 +10,10 @@
 //!
 //! 引擎只回答几何（`rules::lots`、`rules::space`），加多少全在这里。
 
-use idle_engine::kernel::geom::Cell;
-use idle_engine::kernel::geom::Grid;
-use idle_engine::rules::lots::{Lot, Lots, Metric};
-use idle_engine::rules::space::{self, Graph};
+use engine::kernel::geom::Cell;
+use engine::kernel::geom::Grid;
+use engine::rules::lots::{Lot, Lots, Metric};
+use engine::rules::space::{self, Graph};
 
 const GRID: Grid = Grid { w: 10, h: 10 };
 const ROAD_Y: i32 = 5;
@@ -172,8 +172,8 @@ fn doors_must_open_on_the_road_network_of_the_core() {
 // 场合说谁和谁碰面，读法是规则层的 `rules::react`。小镇的表也这样写，碰面由占地
 // （`Lots::next_to`）给：多格建筑边挨着，自动对。
 
-use idle_engine::data::grammar::meet::Meet;
-use idle_engine::rules::react::{self, Count};
+use engine::data::grammar::meet::Meet;
+use engine::rules::react::{self, Count};
 use serde::Deserialize;
 
 /// 小镇的标签。

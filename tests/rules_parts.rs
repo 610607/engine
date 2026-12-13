@@ -17,24 +17,24 @@
 //! - 定点倍率：乘出来的是精确值向下取整、四舍五入最多多一；乘方是一步步连乘。
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
-use idle_engine::kernel::cols::Row;
-use idle_engine::kernel::geom::Cell;
-use idle_engine::kernel::geom::{Grid, Metric};
-use idle_engine::kernel::rng::Rng;
-use idle_engine::rules::actor::{self, Cast, Life};
-use idle_engine::rules::agenda::Commit;
-use idle_engine::rules::bus::Cascade;
-use idle_engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
-use idle_engine::rules::lasts::{self, Lasts};
-use idle_engine::rules::ratio::{self, Ratio};
-use idle_engine::rules::reveal::{self, Face, Sight};
-use idle_engine::rules::sched::{self, Countdown, Schedule};
-use idle_engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
-use idle_engine::rules::space::floor::{Floor, Steps};
-use idle_engine::rules::space::shape::{self, Area};
-use idle_engine::rules::space::sight::{self, Opaque};
-use idle_engine::rules::space::zones::Zones;
-use idle_engine::rules::space::{self, Graph};
+use engine::kernel::cols::Row;
+use engine::kernel::geom::Cell;
+use engine::kernel::geom::{Grid, Metric};
+use engine::kernel::rng::Rng;
+use engine::rules::actor::{self, Cast, Life};
+use engine::rules::agenda::Commit;
+use engine::rules::bus::Cascade;
+use engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
+use engine::rules::lasts::{self, Lasts};
+use engine::rules::ratio::{self, Ratio};
+use engine::rules::reveal::{self, Face, Sight};
+use engine::rules::sched::{self, Countdown, Schedule};
+use engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
+use engine::rules::space::floor::{Floor, Steps};
+use engine::rules::space::shape::{self, Area};
+use engine::rules::space::sight::{self, Opaque};
+use engine::rules::space::zones::Zones;
+use engine::rules::space::{self, Graph};
 
 const METRICS: [Metric; 2] = [Metric::Manhattan, Metric::Chebyshev];
 

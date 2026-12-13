@@ -1,0 +1,8 @@
+{
+  "err.save.unreadable": "存档读不出来：{err}",
+  "err.save.not_ours": "不是这个游戏的存档",
+  "err.save.too_new": "存档版本过新（v{version}），当前支持到 v{current}",
+  "err.save.checksum": "存档已损坏",
+  "err.save.too_old": "存档版本过旧（v{version}），当前为 v{current}",
+  "err.save.bad_shape": "存档结构不对：{err}"
+}

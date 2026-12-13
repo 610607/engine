@@ -20,16 +20,16 @@
 //! 接下一件事的原因是叫醒他的那条见闻，做成一件事的原因是接下它的那一条。同一个种子改一个
 //! 事实重放（挑夫认出伤者、守卫收不到消息），因果链跟着分叉。
 
-use idle_engine::kernel::cols::{Col, Row};
-use idle_engine::kernel::geom::Cell;
-use idle_engine::kernel::geom::Grid;
-use idle_engine::rules::actor::{self, Cast, Life};
-use idle_engine::rules::agenda::{self, Commit, Urgent};
-use idle_engine::rules::lore::How;
-use idle_engine::rules::react::scene;
-use idle_engine::rules::space::{self, Graph};
-use idle_engine::rules::turns::{self, Turns};
-use idle_engine::rules::walk::{self, Flow, Walker};
+use engine::kernel::cols::{Col, Row};
+use engine::kernel::geom::Cell;
+use engine::kernel::geom::Grid;
+use engine::rules::actor::{self, Cast, Life};
+use engine::rules::agenda::{self, Commit, Urgent};
+use engine::rules::lore::How;
+use engine::rules::react::scene;
+use engine::rules::space::{self, Graph};
+use engine::rules::turns::{self, Turns};
+use engine::rules::walk::{self, Flow, Walker};
 use std::collections::BTreeMap;
 
 const GRID: Grid = Grid { w: 9, h: 5 };
@@ -78,7 +78,7 @@ enum Fact {
 }
 
 /// 这些事不会说错。
-impl idle_engine::rules::lore::Claim for Fact {
+impl engine::rules::lore::Claim for Fact {
     type About = Fact;
     fn about(&self) -> Fact {
         *self

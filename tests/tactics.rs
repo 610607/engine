@@ -13,11 +13,11 @@
 //! 界城那边“同一张图上首趟预演不变”由 `tests/first_trip.rs` 和参考轨迹管：寻路和一趟的走法
 //! 换成这两个模块以后，它们逐字节一致。
 
-use idle_engine::kernel::geom::Cell;
-use idle_engine::kernel::geom::Grid;
-use idle_engine::rules::space::{self, Graph};
-use idle_engine::rules::turns::{self, Beat, Turns};
-use idle_engine::rules::walk::{self, Flow, Leap, Walker};
+use engine::kernel::geom::Cell;
+use engine::kernel::geom::Grid;
+use engine::rules::space::{self, Graph};
+use engine::rules::turns::{self, Beat, Turns};
+use engine::rules::walk::{self, Flow, Leap, Walker};
 
 const GRID: Grid = Grid { w: 5, h: 5 };
 

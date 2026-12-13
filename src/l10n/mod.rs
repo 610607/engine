@@ -14,19 +14,11 @@ use std::sync::OnceLock;
 
 pub const DEFAULT: &str = "zh-CN";
 
-/// Every bundled locale and its catalog files. Adding a language = adding a row here plus the
-/// files; the `catalogs_match` test checks it has the same keys as the default. The default
-/// comes first.
-const BUNDLED: &[(&str, &[&str])] = &[(
-    "zh-CN",
-    &[
-        include_str!("../../../locales/zh-CN/content.json"),
-        include_str!("../../../locales/zh-CN/engine.json"),
-        include_str!("../../../locales/zh-CN/events.json"),
-        include_str!("../../../locales/zh-CN/battle.json"),
-        include_str!("../../../locales/zh-CN/cli.json"),
-    ],
-)];
+// Every bundled locale and its catalog files, written by `build.rs`: the engine's own
+// `locales/<lang>/core.json`, then the files the game lists in `bundle.json` under
+// `ENGINE_LOCALES_DIR`. Adding a language = a row in that list plus the files; the
+// `catalogs_match` test checks it has the same keys as the default. The default comes first.
+include!(concat!(env!("OUT_DIR"), "/bundled.rs"));
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(untagged)]
@@ -673,32 +665,6 @@ mod tests {
         );
     }
 
-    /// Kept text renders nested keys and survives a JSON round trip.
-    #[test]
-    fn text_renders_and_round_trips() {
-        let x = crate::txt!("event.research.done", name = name("doctrine", "react"));
-        let back: Text = serde_json::from_str(&serde_json::to_string(&x).unwrap()).unwrap();
-        assert_eq!(back, x);
-        assert_eq!(
-            x.render(),
-            fmt(
-                "event.research.done",
-                &[("name", &tr("doctrine.react.name"))]
-            )
-        );
-        assert!(!x.render().contains('{'));
-    }
-
-    #[test]
-    fn quiet_skips_text() {
-        let key = "event.research.done";
-        assert_eq!(
-            quiet(|| (tr(key), crate::t!(key, name = 1))),
-            (String::new(), String::new())
-        );
-        assert!(!tr(key).is_empty(), "quiet ends with its closure");
-    }
-
     #[test]
     fn missing_key_shows_itself() {
         assert_eq!(tr("no.such.key"), "no.such.key");
@@ -726,15 +692,5 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn pool_items_render() {
-        let n = list("names.squad");
-        assert_eq!(Text::item("names.squad", 1).render(), n[1]);
-        assert_eq!(Text::item("names.squad", n.len() as u16 + 1).render(), n[1]);
-        let x = Text::item("names.squad", 0);
-        let back: Text = serde_json::from_str(&serde_json::to_string(&x).unwrap()).unwrap();
-        assert_eq!(back, x);
     }
 }

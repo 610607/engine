@@ -18,15 +18,15 @@
 //! 错过的事按摘要规则一口气补上：件数照算，守卫只知道最近的那一件。睡下再醒来、中间没事，局面
 //! 和没睡过逐字节相同。
 
-use idle_engine::kernel::cols::{Col, Row};
-use idle_engine::kernel::geom::Cell;
-use idle_engine::kernel::geom::Grid;
-use idle_engine::kernel::rng::Rng;
-use idle_engine::rules::actor::{self, Cast, Life};
-use idle_engine::rules::agenda::{self, Commit, Urgent};
-use idle_engine::rules::dormant::Dormant;
-use idle_engine::rules::react::scene;
-use idle_engine::rules::sched::{self, Schedule};
+use engine::kernel::cols::{Col, Row};
+use engine::kernel::geom::Cell;
+use engine::kernel::geom::Grid;
+use engine::kernel::rng::Rng;
+use engine::rules::actor::{self, Cast, Life};
+use engine::rules::agenda::{self, Commit, Urgent};
+use engine::rules::dormant::Dormant;
+use engine::rules::react::scene;
+use engine::rules::sched::{self, Schedule};
 use std::time::{Duration, Instant};
 
 const SIDE: i32 = 8;
