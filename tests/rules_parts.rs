@@ -14,7 +14,8 @@
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 //! - 连锁：办的顺序就是按层广度优先；超过上限的正好是被截断的那些。
 //! - 相对对象：挑出来的都在场、按先后、和逐个看的答案一样；同伴和对方不相交。
-//! - 定点倍率：乘出来的是精确值向下取整、四舍五入最多多一；乘方是一步步连乘。
+//! - 定点倍率：乘出来的是精确值向下取整、四舍五入最多多一；乘方是一步步连乘；和“另一个量的几成”
+//!   比（交叉相乘）与先乘出来再比整数的答案一致；写成小数字符串读回来不变。
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use engine::kernel::cols::Row;
@@ -1016,5 +1017,33 @@ fn ratios_floor_the_exact_product() {
         let n = rng.below(12);
         let small = Ratio(rng.range(5_000, 15_000) as i64);
         assert_eq!(small.pow(n + 1), small.pow(n).then(small));
+    }
+}
+
+/// 和“另一个量的几成”比：整数 `v` 不超过 `m × x` 当且仅当不超过它向下取整（`x.of(m)`）；
+/// 小于它当且仅当小于向上取整。所以条件式不用除法，和先乘出来再比整数的结果一样。
+#[test]
+fn comparing_with_a_part_agrees_with_the_product() {
+    use std::cmp::Ordering;
+    let mut rng = Rng::new(29);
+    for _ in 0..5000 {
+        let m = rng.next_u64() as i64 >> rng.below(64);
+        let x = Ratio(rng.range(-40_000, 40_000) as i64);
+        let floor = x.of(m);
+        if floor == i64::MAX || floor == i64::MIN {
+            continue;
+        }
+        let v = floor + rng.range(-3, 4) as i64;
+        let o = x.cmp_part(v, m);
+        assert_eq!(o != Ordering::Greater, v <= floor, "{v} {m} {x:?}");
+        let exact = (m as i128 * x.0 as i128) % ratio::ONE as i128 == 0;
+        assert_eq!(o == Ordering::Equal, exact && v == floor, "{v} {m} {x:?}");
+        let text = format!(
+            "\"{}{}.{:04}\"",
+            if x.0 < 0 { "-" } else { "" },
+            x.0.abs() / ratio::ONE,
+            x.0.abs() % ratio::ONE
+        );
+        assert_eq!(serde_json::from_str::<Ratio>(&text).unwrap(), x, "{text}");
     }
 }

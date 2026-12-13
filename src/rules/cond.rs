@@ -11,20 +11,26 @@ use crate::rules::bus::Counts;
 /// 一个能读条件式的局面。
 pub trait World<V: Vocab> {
     /// 读一个量（`None`：读不到，比如读一群人而一个人也没有）。
-    fn read(&self, r: &Reading<V>) -> Option<i32>;
+    fn read(&self, r: &Reading<V>) -> Option<i64>;
+    /// 用 `r` 的参数（`of`、`tag`、`tile`、`id`）读另一个量 `q`：比较的右边是“另一个量的几成”时用。
+    /// 默认抄一份 `r` 换掉量再读；热的地方游戏可以自己写，省掉这一份。
+    fn read_as(&self, r: &Reading<V>, q: V::Qty) -> Option<i64> {
+        self.read(&Reading { q, ..r.clone() })
+    }
     /// 这一轮各种事件的次数（事件总线记的）。
     fn counts(&self) -> &Counts<V::Kind>;
     /// 眼前这件事合不合（1/0）；默认没有眼前的事。
-    fn at_hand(&self, _f: &V::Filter) -> Option<i32> {
+    fn at_hand(&self, _f: &V::Filter) -> Option<i64> {
         None
     }
 }
 
 /// 底下一样的读数。
-pub fn value<V: Vocab, W: World<V> + ?Sized>(w: &W, leaf: Leaf<V>) -> Option<i32> {
+pub fn value<V: Vocab, W: World<V> + ?Sized>(w: &W, leaf: Leaf<V>) -> Option<i64> {
     match leaf {
         Leaf::Read(r) => w.read(r),
-        Leaf::Count(c) => Some(w.counts().get(&c.event).copied().unwrap_or(0) as i32),
+        Leaf::Other(r, q) => w.read_as(r, q),
+        Leaf::Count(c) => Some(w.counts().get(&c.event).copied().unwrap_or(0) as i64),
         Leaf::Event(f) => w.at_hand(f),
     }
 }
@@ -35,6 +41,6 @@ pub fn holds<V: Vocab, W: World<V> + ?Sized>(w: &W, c: &Condition<V>) -> bool {
 }
 
 /// 进度 (有, 要)，“有”不超过“要”；`never` 是 None（`Condition::progress`）。
-pub fn progress<V: Vocab, W: World<V> + ?Sized>(w: &W, c: &Condition<V>) -> Option<(i32, i32)> {
+pub fn progress<V: Vocab, W: World<V> + ?Sized>(w: &W, c: &Condition<V>) -> Option<(i64, i64)> {
     c.progress(&mut |l| value(w, l))
 }
