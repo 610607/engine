@@ -21,12 +21,13 @@
 //! 事实重放（挑夫认出伤者、守卫收不到消息），因果链跟着分叉。
 
 use engine::kernel::cols::{Col, Row};
-use engine::kernel::geom::Cell;
-use engine::kernel::geom::Grid;
 use engine::rules::actor::{self, Cast, Life};
 use engine::rules::agenda::{self, Commit, Urgent};
 use engine::rules::lore::How;
 use engine::rules::react::scene;
+use engine::rules::space::grid::Cell;
+use engine::rules::space::grid::Grid;
+use engine::rules::space::zones::Zones;
 use engine::rules::space::{self, Graph};
 use engine::rules::turns::{self, Turns};
 use engine::rules::walk::{self, Flow, Walker};
@@ -149,7 +150,7 @@ struct Town {
     /// 走到下一格要等到几点。
     ready: Col<i64>,
     /// 站位、见闻、承诺（`rules::actor`）。
-    cast: Cast<Fact, Act, usize>,
+    cast: Cast<Fact, Act, usize, Zones>,
     /// 眼下看见的这件事因为哪一条事件（看见时填上，`noted` 读）。
     cause: Option<usize>,
     wolf: Option<Cell>,
@@ -168,7 +169,7 @@ impl Town {
             owes: Col::default(),
             radius: Col::default(),
             ready: Col::default(),
-            cast: Cast::new(GRID, 3, 16),
+            cast: Cast::new(Zones::new(GRID, 3), 16),
             cause: None,
             wolf: None,
             log: Vec::new(),
@@ -188,7 +189,8 @@ impl Town {
             t.owes.push(owes);
             t.radius.push(radius);
             t.ready.push(0);
-            assert_eq!(t.cast.push(Some(cell)), r);
+            assert_eq!(t.cast.push(), r);
+            t.cast.place.put(r, Some(cell));
         }
         t
     }
@@ -219,7 +221,7 @@ impl Town {
         match thing {
             POST => at(0, 0),
             HERBS => at(8, 0),
-            _ => self.cast.at(Row(thing as u32)).unwrap(),
+            _ => self.cast.place.at(Row(thing as u32)).unwrap(),
         }
     }
 }
@@ -228,12 +230,13 @@ impl Life for Town {
     type Fact = Fact;
     type Act = Act;
     type Target = usize;
+    type Place = Zones;
 
-    fn cast(&self) -> &Cast<Fact, Act, usize> {
+    fn cast(&self) -> &Cast<Fact, Act, usize, Zones> {
         &self.cast
     }
 
-    fn cast_mut(&mut self) -> &mut Cast<Fact, Act, usize> {
+    fn cast_mut(&mut self) -> &mut Cast<Fact, Act, usize, Zones> {
         &mut self.cast
     }
 
@@ -378,7 +381,7 @@ struct Step {
 impl Walker<Town> for Step {
     fn enter(&mut self, w: &mut Town, to: usize) -> Flow {
         let r = Row(self.who as u32);
-        w.cast.put(r, Some(to as Cell));
+        w.cast.place.put(r, Some(to as Cell));
         w.ready.set(r, self.t + cost(to as Cell).unwrap() as i64);
         Flow::Halt
     }
@@ -520,13 +523,13 @@ fn tick(w: &mut Town, t: i64) {
     if t == 0 {
         w.wolf = Some(at(5, 1));
         let e = w.note(t, VICTIM, What::WolfCame, None);
-        for r in w.cast.near(at(5, 1), 3) {
+        for r in w.cast.place.near(at(5, 1), 3) {
             sees.push((r.0 as usize, Fact::Wolf, Some(e)));
         }
     }
     if t == 1 && w.change == Change::Shout {
         let e = w.note(t, VICTIM, What::Shout, None);
-        for r in w.cast.near(at(5, 2), 3) {
+        for r in w.cast.place.near(at(5, 2), 3) {
             sees.push((r.0 as usize, Fact::Name, Some(e)));
         }
     }

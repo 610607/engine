@@ -10,9 +10,9 @@
 //!
 //! 引擎只回答几何（`rules::lots`、`rules::space`），加多少全在这里。
 
-use engine::kernel::geom::Cell;
-use engine::kernel::geom::Grid;
 use engine::rules::lots::{Lot, Lots, Metric};
+use engine::rules::space::grid::Cell;
+use engine::rules::space::grid::Grid;
 use engine::rules::space::{self, Graph};
 
 const GRID: Grid = Grid { w: 10, h: 10 };

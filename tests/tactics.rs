@@ -5,7 +5,7 @@
 //! 有四点移动力；对岸一名弓手警戒着桥头：敌人走进它射程里的格子，它就放一箭（一回合一箭），
 //! 中箭掉的血到了门槛，步兵被定身，余下的路不走了。
 //!
-//! 用到的部件：棋盘几何（`kernel::geom`）、空间（`rules::space`：可达格、最短路）、移动
+//! 用到的部件：棋盘几何（`rules::space::grid`）、空间（`rules::space`：可达格、最短路）、移动
 //! （`rules::walk`：逐步走、没人插手时一口气算完、两者一致的核对）、回合制（`rules::turns`：
 //! 几回合里步兵走、弓手射，每回合开头弓手重新上箭、定身解开）。一箭的结算（命中、伤害、
 //! 定身）是这里自己写的。
@@ -13,8 +13,8 @@
 //! 界城那边“同一张图上首趟预演不变”由 `tests/first_trip.rs` 和参考轨迹管：寻路和一趟的走法
 //! 换成这两个模块以后，它们逐字节一致。
 
-use engine::kernel::geom::Cell;
-use engine::kernel::geom::Grid;
+use engine::rules::space::grid::Cell;
+use engine::rules::space::grid::Grid;
 use engine::rules::space::{self, Graph};
 use engine::rules::turns::{self, Beat, Turns};
 use engine::rules::walk::{self, Flow, Leap, Walker};

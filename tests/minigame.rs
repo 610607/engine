@@ -44,7 +44,7 @@ struct Farm;
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Qty {
-    /// 一种资源的存量（`id`）。
+    /// 一种资源的存量（`at`）。
     Res,
     /// 地里长着几棵。
     Growing,
@@ -82,16 +82,18 @@ impl Vocab for Farm {
     type Kind = Happened;
     type Whom = ();
     type Tag = ();
+    /// 哪种资源（名字）。
+    type At = String;
     type Filter = ();
     type Scope = ();
     const STACKS: Option<Qty> = None;
 
     fn read_problems(r: &Reading<Farm>, _: (), errs: &mut Vec<String>) {
-        if (r.q == Qty::Res) != r.id.is_some() {
-            errs.push(format!("{:?}: `id` goes with res and only with it", r.q));
+        if (r.q == Qty::Res) != r.at.is_some() {
+            errs.push(format!("{:?}: `at` goes with res and only with it", r.q));
         }
-        if r.of.is_some() || r.tag.is_some() || r.tile.is_some() {
-            errs.push(format!("{:?}: takes no of, tag or tile", r.q));
+        if r.of.is_some() || r.tag.is_some() {
+            errs.push(format!("{:?}: takes no of or tag", r.q));
         }
     }
 
@@ -246,12 +248,12 @@ const CONTENT: &str = r#"{
   "defs": [
     {"id": "farmhouse", "rules": [
       {"when": {"every": 30},
-       "if": {"all": [{"read": "res", "id": "seed", "at_least": 1}, {"read": "growing", "below": 3}]},
+       "if": {"all": [{"read": "res", "at": "seed", "at_least": 1}, {"read": "growing", "below": 3}]},
        "do": [{"verb": "plant"}]},
       {"when": {"every": 30},
        "if": {"all": [{"read": "ripe", "at_least": 1}, {"read": "ripe", "at_least": {"of": "growing", "x": "0.3"}}]},
        "do": [{"verb": "harvest"}]},
-      {"when": {"every": 120}, "if": {"read": "res", "id": "wheat", "at_least": 4},
+      {"when": {"every": 120}, "if": {"read": "res", "at": "wheat", "at_least": 4},
        "do": [{"verb": "sell", "n": 4}]},
       {"when": "harvested", "if": {"count": "harvested", "at_least": 3},
        "do": [{"verb": "add", "res": "seed", "n": 1}]},
@@ -477,7 +479,7 @@ impl World<Farm> for FarmState {
     fn read(&self, r: &Reading<Farm>) -> Option<i64> {
         let ripe = content().ripe_age;
         Some(match r.q {
-            Qty::Res => self.stock[res(r.id.as_deref()?)],
+            Qty::Res => self.stock[res(r.at.as_deref()?)],
             Qty::Growing => self.crops().count() as i64,
             Qty::Ripe => self.crops().filter(|c| c.state.age >= ripe).count() as i64,
         })
@@ -775,7 +777,7 @@ fn the_farm_registers_its_own_words() {
     );
     assert!(serde_json::from_str::<Condition<Farm>>(r#"{"read": "hp_pct", "below": 5}"#).is_err());
     let text =
-        r#"{"all":[{"read":"res","id":"coin","at_least":5},{"not":{"count":"sold","at_most":1}}]}"#;
+        r#"{"all":[{"read":"res","at":"coin","at_least":5},{"not":{"count":"sold","at_most":1}}]}"#;
     let c: Condition<Farm> = serde_json::from_str(text).unwrap();
     assert_eq!(serde_json::to_string(&c).unwrap(), text);
     // 内容里写了没有的资源，读的时候就报出来。

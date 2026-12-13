@@ -11,8 +11,8 @@
 
 use crate::kernel::cols::{Col, Row};
 use crate::kernel::entity::{EntityId, Store};
-use crate::kernel::geom::{Cell, Grid, Metric};
 use crate::rules::place;
+use crate::rules::space::grid::{Cell, Grid, Metric};
 use serde::{Deserialize, Serialize};
 
 /// `id` 站在哪一格：自己登记了就是自己的（`own`），没有就沿容器链往上，用第一个登记了的主人的。
@@ -164,6 +164,12 @@ impl Zones {
             .filter(|&(_, c)| c.is_some_and(|c| self.grid.manhattan(c, cell) <= radius))
             .map(|(r, _)| r)
             .collect()
+    }
+}
+
+impl crate::rules::actor::Stand for Zones {
+    fn push(&mut self, row: Row) {
+        assert_eq!(Zones::push(self), row, "the cast's columns are out of step");
     }
 }
 

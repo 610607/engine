@@ -7,7 +7,7 @@
 //!   平地上（都是 0）什么都不挡；高台上的人越过矮墙看得见下面，矮墙后面蹲着的看不见远处。
 //! - [`view`]：从一格看出去，某个距离之内看得见的格子（视野）。按格子编号排好。
 
-use crate::kernel::geom::{Cell, Grid, Metric};
+use crate::rules::space::grid::{Cell, Grid, Metric};
 
 /// 游戏给的：哪些格挡视线，可选地每格多高。
 pub trait Opaque {
