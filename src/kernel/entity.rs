@@ -65,10 +65,6 @@ pub struct Container {
 pub struct Entity<S> {
     pub id: EntityId,
     pub def: DefId,
-    /// Tags this entity carries itself, by tag id, on top of what its definition carries (a
-    /// plot: the origin tags of what it used to be).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tags: Vec<String>,
     /// The container it is in; `None` when it is nowhere (every entity until C1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<Place>,
@@ -80,7 +76,6 @@ impl<S> Entity<S> {
         Entity {
             id,
             def: def.into(),
-            tags: vec![],
             at: None,
             state,
         }

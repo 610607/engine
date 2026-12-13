@@ -1,5 +1,5 @@
 //! 回合小局的零件（重构第 9b 步）：一局里每个人手上的**点数**（行动点、被动点……，每轮补满）
-//! 和**限次**（一局一次、一轮一次的技能）。回合骨架是 [`rules::turns`](super::turns)，两边
+//! ；限次（一局一次、一轮一次的技能）用 [`rules::uses`](super::uses)。回合骨架是 [`rules::turns`](super::turns)，两边
 //! 碰上会怎样是 [`rules::react`](super::react)；这里只管“还剩几点、这一下还能不能用”。
 //!
 //! 战斗（行动点、被动点）和集市小游戏（`tests/market.rs`：出价的行动点、激将的
@@ -11,7 +11,7 @@
 //!   不补）；一次付好几种，要么全付要么不付。
 //! - [`Stack`]：响应。发动一件事以后，各方轮流可以响应（加一环），都不响应了再结算；每结算一环之前
 //!   各方还能再响应（卡牌游戏叫“连锁”；这里叫响应，和自动引出的 `chain::Cascade` 分开）。结算顺序可选：后加的先结算、先加的先结算，或游戏自己排（比如按速度）。限次照
-//!   [`Limit`] 算，由游戏在响应时问。
+//!   [`rules::uses::Uses`](super::uses::Uses) 算，由游戏在响应时问。
 
 /// 一种点数：现在几点、补满是几点。花之前先问够不够（[`Points::can`]）；有的效果能让它暂时
 /// 超过上限（多给一次行动），补满时回到上限。
@@ -59,59 +59,6 @@ impl Points {
     /// 多给 `n` 点（可以超过上限）。
     pub fn gain(&mut self, n: i32) {
         self.now += n;
-    }
-}
-
-/// 限次：一段时间里（一局、一轮）每样东西各能用几次。`K` 是游戏的（技能、谁对谁）。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Limit<K> {
-    per: u32,
-    used: Vec<(K, u32)>,
-}
-
-impl<K: PartialEq> Default for Limit<K> {
-    fn default() -> Self {
-        Limit::new(1)
-    }
-}
-
-impl<K: PartialEq> Limit<K> {
-    /// 每样各能用 `per` 次。
-    pub fn new(per: u32) -> Self {
-        Limit {
-            per,
-            used: Vec::new(),
-        }
-    }
-
-    /// `k` 还能不能用。
-    pub fn open(&self, k: &K) -> bool {
-        self.count(k) < self.per
-    }
-
-    /// 用了几次。
-    pub fn count(&self, k: &K) -> u32 {
-        self.used
-            .iter()
-            .find(|(x, _)| x == k)
-            .map_or(0, |&(_, n)| n)
-    }
-
-    /// 还能用就记一次并返回 `true`。
-    pub fn take(&mut self, k: K) -> bool {
-        if !self.open(&k) {
-            return false;
-        }
-        match self.used.iter_mut().find(|(x, _)| *x == k) {
-            Some((_, n)) => *n += 1,
-            None => self.used.push((k, 1)),
-        }
-        true
-    }
-
-    /// 新的一段（一轮开头清掉一轮一次的）。
-    pub fn clear(&mut self) {
-        self.used.clear();
     }
 }
 
@@ -335,17 +282,5 @@ mod tests {
         assert_eq!(g.now, 3);
         g.fill();
         assert_eq!(g.now, 2);
-    }
-
-    #[test]
-    fn limits_count_per_thing_and_clear() {
-        let mut l = Limit::new(1);
-        assert!(l.take('a'));
-        assert!(!l.take('a'));
-        assert!(l.take('b'));
-        l.clear();
-        assert!(l.open(&'a'));
-        let mut two = Limit::new(2);
-        assert!(two.take(1) && two.take(1) && !two.take(1));
     }
 }

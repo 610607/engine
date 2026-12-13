@@ -31,12 +31,12 @@ use engine::rules::actor::{self, Cast, Life, Stand};
 use engine::rules::agenda::Commit;
 use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
 use engine::rules::chain::{self, Cascade, Chained};
-use engine::rules::contest::{Limit, Links, Points, Pools, Refill, Resolve, Stack};
+use engine::rules::contest::{Links, Points, Pools, Refill, Resolve, Stack};
 use engine::rules::lasts::{self, Lasts};
 use engine::rules::ratio::{self, Ratio};
 use engine::rules::reveal::{self, Face, Sight};
 use engine::rules::sched::{self, Countdown, Schedule};
-use engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
+use engine::rules::sides::{self, Aim, Crowd as _, Relation, Stance};
 use engine::rules::space::floor::{Floor, Steps};
 use engine::rules::space::grid::Cell;
 use engine::rules::space::grid::{Grid, Metric};
@@ -45,6 +45,7 @@ use engine::rules::space::sight::{self, Opaque};
 use engine::rules::space::zones::Zones;
 use engine::rules::space::{self, Graph};
 use engine::rules::tags::{Bag, TagRules};
+use engine::rules::uses::Uses;
 
 const METRICS: [Metric; 2] = [Metric::Manhattan, Metric::Chebyshev];
 
@@ -400,7 +401,7 @@ fn points_and_limits_never_overdraw() {
     for _ in 0..100 {
         let mut p = Points::full(rng.range(0, 5));
         let per = 1 + rng.below(3);
-        let mut l: Limit<u8> = Limit::new(per);
+        let mut l: Uses<u8> = Uses::default();
         for _ in 0..30 {
             let n = rng.range(0, 4);
             let before = p.now;
@@ -416,21 +417,21 @@ fn points_and_limits_never_overdraw() {
                 assert_eq!(p.now, p.max);
             }
             let k = rng.below(3) as u8;
-            let used = l.count(&k);
-            let open = l.open(&k);
+            let used = l.count(k);
+            let open = l.under(Some(per), k);
             assert_eq!(open, used < per);
-            assert_eq!(l.take(k), open);
-            assert_eq!(l.count(&k), used + open as u32);
+            assert_eq!(l.take(per, k), open);
+            assert_eq!(l.count(k), used + open as u32);
             if rng.below(10) == 0 {
                 l.clear();
-                assert!((0..3).all(|k| l.count(&k) == 0));
+                assert!((0..3).all(|k| l.count(k) == 0));
             }
         }
     }
 }
 
 #[test]
-fn stance_reads_both_ways_and_joins_always_hits_back() {
+fn stance_reads_both_ways() {
     let table = [
         Relation {
             a: 1,
@@ -458,26 +459,6 @@ fn stance_reads_both_ways_and_joins_always_hits_back() {
         }
         assert_eq!(sides::stance(Some(&a), None, &table), Stance::Hostile);
         assert_eq!(sides::stance(None, Some(&a), &table), Stance::Hostile);
-    }
-    for bits in 0..8u8 {
-        let s = Seen {
-            party_fights: bits & 1 != 0,
-            attacked: bits & 2 != 0,
-            hostile_near: bits & 4 != 0,
-        };
-        for j in [
-            Join::HostileNear,
-            Join::InParty,
-            Join::Attacked,
-            Join::Never,
-        ] {
-            let joins = sides::joins(j, &s);
-            if j == Join::Never {
-                assert!(!joins);
-            } else if s.attacked {
-                assert!(joins, "{j:?}: attacked always hits back");
-            }
-        }
     }
 }
 
@@ -789,7 +770,7 @@ struct Duel {
     sides: usize,
     order: Resolve,
     next: u32,
-    used: Limit<usize>,
+    used: Uses<usize>,
     pending: Vec<(u32, usize, i64)>,
     added: usize,
     resolved: usize,
@@ -803,7 +784,7 @@ impl Links<(u32, usize, i64)> for Duel {
     }
     fn respond(&mut self, side: usize, chain: &[(u32, usize, i64)]) -> Option<(u32, usize, i64)> {
         assert_eq!(chain, &self.pending[..]);
-        let yes = self.rng.below(3) == 0 && self.used.take(side);
+        let yes = self.rng.below(3) == 0 && self.used.take(3, side);
         self.asks.push((side, yes));
         if !yes {
             return None;
@@ -843,7 +824,7 @@ fn a_chain_resolves_every_link_once_in_the_chosen_order() {
                 sides,
                 order,
                 next: 1,
-                used: Limit::new(3),
+                used: Uses::default(),
                 pending: vec![(1, 0, 1)],
                 added: 1,
                 resolved: 0,
