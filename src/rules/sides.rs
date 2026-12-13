@@ -8,8 +8,10 @@
 //! 4. 其余：敌对。
 //!
 //! 参战条件（[`joins`]）：一个角色此刻该不该加入战斗，只看它的参战条件和它眼下的处境（[`Seen`]）。
+//!
+//! 相对对象（[`aim`]）：“自己、同伴、对方、对方最前、最后、某量最高、首领”，按说话的人从一群在场的里挑。
 
-pub use crate::data::grammar::sides::{Join, Relation, Stance};
+pub use crate::data::grammar::sides::{Aim, Join, Relation, Stance};
 
 /// `a` 和 `b` 两方之间的态度（读法见模块说明）。
 pub fn stance<F: PartialEq>(a: Option<&F>, b: Option<&F>, table: &[Relation<F>]) -> Stance {
@@ -48,6 +50,51 @@ pub fn joins(j: Join, s: &Seen) -> bool {
         Join::InParty => s.party_fights || s.attacked,
         Join::HostileNear => s.hostile_near || s.attacked,
     }
+}
+
+/// 在场的一群（按站位的先后，最前的在前）和游戏对它们的看法，给 [`aim`] 读。
+pub trait Crowd<T> {
+    /// `me` 怎么看 `other`（一般是 [`stance`] 读两边的阵营）。
+    fn stance(&self, me: T, other: T) -> Stance;
+    /// [`Aim::Top`] 比的量。
+    fn weight(&self, _: T) -> i64 {
+        0
+    }
+    /// 是不是首领（[`Aim::Lord`]）。
+    fn lord(&self, _: T) -> bool {
+        false
+    }
+    /// 是不是该先打（[`Aim::Front`]，比如嘲讽着的、走在最前的）。
+    fn front(&self, _: T) -> bool {
+        false
+    }
+}
+
+/// `me` 说 `a` 时指的是哪些，从 `crowd`（按先后）里挑，结果也按先后。`me` 不一定在 `crowd` 里。
+pub fn aim<T: Copy + PartialEq, C: Crowd<T>>(a: Aim, me: T, crowd: &[T], c: &C) -> Vec<T> {
+    let is =
+        |t: &T, s: Stance| *t == me && s == Stance::Friendly || *t != me && c.stance(me, *t) == s;
+    let foes = || crowd.iter().copied().filter(|t| is(t, Stance::Hostile));
+    let first = |p: &dyn Fn(T) -> bool| foes().find(|&t| p(t)).or_else(|| foes().next());
+    let one = match a {
+        Aim::Me => return vec![me],
+        Aim::Ally => {
+            return crowd
+                .iter()
+                .copied()
+                .filter(|t| is(t, Stance::Friendly))
+                .collect()
+        }
+        Aim::Foe => return foes().collect(),
+        Aim::Front => first(&|t| c.front(t)),
+        Aim::Lord => first(&|t| c.lord(t)),
+        Aim::Last => foes().last(),
+        Aim::Top => foes().fold(None, |best: Option<T>, t| match best {
+            Some(b) if c.weight(b) >= c.weight(t) => Some(b),
+            _ => Some(t),
+        }),
+    };
+    one.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -102,5 +149,45 @@ mod tests {
             ..calm
         };
         assert_eq!(all.map(|j| joins(j, &party)), [false, true, false, false]);
+    }
+
+    struct Two;
+    /// 偶数一边、奇数一边；0 是中立的；权重是数本身，3 和 5 是首领，7 该先打。
+    impl Crowd<u32> for Two {
+        fn stance(&self, me: u32, o: u32) -> Stance {
+            if o == 0 || me == 0 {
+                Stance::Neutral
+            } else if me % 2 == o % 2 {
+                Stance::Friendly
+            } else {
+                Stance::Hostile
+            }
+        }
+        fn weight(&self, t: u32) -> i64 {
+            (t % 4) as i64
+        }
+        fn lord(&self, t: u32) -> bool {
+            t == 3 || t == 5
+        }
+        fn front(&self, t: u32) -> bool {
+            t == 7
+        }
+    }
+
+    #[test]
+    fn aim_picks_by_side_and_order() {
+        let crowd = [2, 1, 0, 5, 4, 7, 3];
+        let a = |w| aim(w, 2, &crowd, &Two);
+        assert_eq!(a(Aim::Me), [2]);
+        assert_eq!(a(Aim::Ally), [2, 4]);
+        assert_eq!(a(Aim::Foe), [1, 5, 7, 3]);
+        assert_eq!(a(Aim::Front), [7]);
+        assert_eq!(a(Aim::Last), [3]);
+        assert_eq!(a(Aim::Top), [7]); // 7 % 4 = 3 和 3 一样高，取靠前的
+        assert_eq!(a(Aim::Lord), [5]);
+        // 对方没有首领、没有该先打的：取排第一的；对方没人：挑不到
+        assert_eq!(aim(Aim::Lord, 1, &[1, 2, 4], &Two), [2]);
+        assert_eq!(aim(Aim::Front, 1, &[1, 2, 4], &Two), [2]);
+        assert_eq!(aim(Aim::Top, 1, &[1, 3], &Two), Vec::<u32>::new());
     }
 }

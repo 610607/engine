@@ -13,6 +13,7 @@
 //! - 存续：去掉的正好是条件不成立的，跟着宿主的随宿主一起去掉。
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 //! - 连锁：办的顺序就是按层广度优先；超过上限的正好是被截断的那些。
+//! - 相对对象：挑出来的都在场、按先后、和逐个看的答案一样；同伴和对方不相交。
 
 use idle_engine::kernel::cols::Row;
 use idle_engine::kernel::geom::Cell;
@@ -25,7 +26,7 @@ use idle_engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Re
 use idle_engine::rules::lasts::{self, Lasts};
 use idle_engine::rules::reveal::{self, Face, Sight};
 use idle_engine::rules::sched::{self, Schedule};
-use idle_engine::rules::sides::{self, Join, Relation, Seen, Stance};
+use idle_engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
 use idle_engine::rules::space::floor::{Floor, Steps};
 use idle_engine::rules::space::shape::{self, Area};
 use idle_engine::rules::space::sight::{self, Opaque};
@@ -884,5 +885,86 @@ fn cascade_is_breadth_first_and_cuts_exactly_past_the_cap() {
         });
         assert_eq!(got, want);
         assert_eq!(c.cut(), want_cut);
+    }
+}
+
+/// 一群随机的人：各自的阵营（可能没有）、量、是不是首领、该不该先打。
+struct Folk {
+    side: Vec<Option<u8>>,
+    table: Vec<Relation<u8>>,
+    w: Vec<i64>,
+    lord: Vec<bool>,
+    front: Vec<bool>,
+}
+
+impl sides::Crowd<usize> for Folk {
+    fn stance(&self, me: usize, o: usize) -> Stance {
+        sides::stance(self.side[me].as_ref(), self.side[o].as_ref(), &self.table)
+    }
+    fn weight(&self, t: usize) -> i64 {
+        self.w[t]
+    }
+    fn lord(&self, t: usize) -> bool {
+        self.lord[t]
+    }
+    fn front(&self, t: usize) -> bool {
+        self.front[t]
+    }
+}
+
+#[test]
+fn aim_matches_looking_one_by_one() {
+    let mut rng = Rng::new(5);
+    for _ in 0..300 {
+        let n = 1 + rng.below(8) as usize;
+        let f = Folk {
+            side: (0..n)
+                .map(|_| rng.chance_bp(8000).then(|| rng.below(3) as u8))
+                .collect(),
+            table: vec![Relation {
+                a: 0,
+                b: 1,
+                is: [Stance::Neutral, Stance::Friendly, Stance::Hostile][rng.below(3) as usize],
+            }],
+            w: (0..n).map(|_| rng.below(4) as i64).collect(),
+            lord: (0..n).map(|_| rng.chance_bp(2000)).collect(),
+            front: (0..n).map(|_| rng.chance_bp(2000)).collect(),
+        };
+        let crowd: Vec<usize> = (0..n).collect();
+        let me = rng.below(n as u32) as usize;
+        let foes: Vec<usize> = crowd
+            .iter()
+            .copied()
+            .filter(|&t| t != me && f.stance(me, t) == Stance::Hostile)
+            .collect();
+        let allies: Vec<usize> = crowd
+            .iter()
+            .copied()
+            .filter(|&t| t == me || f.stance(me, t) == Stance::Friendly)
+            .collect();
+        let a = |w| sides::aim(w, me, &crowd, &f);
+        assert_eq!(a(Aim::Me), [me]);
+        assert_eq!(a(Aim::Foe), foes);
+        assert_eq!(a(Aim::Ally), allies);
+        assert!(allies.iter().all(|t| !foes.contains(t)));
+        let or_first = |p: &dyn Fn(usize) -> bool| -> Vec<usize> {
+            foes.iter()
+                .copied()
+                .find(|&t| p(t))
+                .or(foes.first().copied())
+                .into_iter()
+                .collect()
+        };
+        assert_eq!(a(Aim::Front), or_first(&|t| f.front[t]));
+        assert_eq!(a(Aim::Lord), or_first(&|t| f.lord[t]));
+        assert_eq!(
+            a(Aim::Last),
+            foes.last().copied().into_iter().collect::<Vec<_>>()
+        );
+        let top = foes
+            .iter()
+            .copied()
+            .max_by_key(|&t| (f.w[t], std::cmp::Reverse(t)));
+        assert_eq!(a(Aim::Top), top.into_iter().collect::<Vec<_>>());
     }
 }
