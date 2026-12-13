@@ -7,11 +7,9 @@
 //! 3. 同一个阵营：友好；
 //! 4. 其余：敌对。
 //!
-//! 参战条件（[`joins`]）：一个角色此刻该不该加入战斗，只看它的参战条件和它眼下的处境（[`Seen`]）。
-//!
 //! 相对对象（[`aim`]）：“自己、同伴、对方、对方最前、最后、某量最高、首领”，按说话的人从一群在场的里挑。
 
-pub use crate::data::grammar::sides::{Aim, Join, Relation, Stance};
+pub use crate::data::grammar::sides::{Aim, Relation, Stance};
 
 /// `a` 和 `b` 两方之间的态度（读法见模块说明）。
 pub fn stance<F: PartialEq>(a: Option<&F>, b: Option<&F>, table: &[Relation<F>]) -> Stance {
@@ -28,27 +26,6 @@ pub fn stance<F: PartialEq>(a: Option<&F>, b: Option<&F>, table: &[Relation<F>])
         Stance::Friendly
     } else {
         Stance::Hostile
-    }
-}
-
-/// 一个角色眼下的处境：参战条件只读这三样（由游戏层填）。
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct Seen {
-    /// 自己的小队正在打。
-    pub party_fights: bool,
-    /// 自己挨了打。
-    pub attacked: bool,
-    /// 附近有对它敌对的。
-    pub hostile_near: bool,
-}
-
-/// 按参战条件 `j`，处境是 `s` 的角色该不该加入战斗。挨了打总会还手，除了“不参战”。
-pub fn joins(j: Join, s: &Seen) -> bool {
-    match j {
-        Join::Never => false,
-        Join::Attacked => s.attacked,
-        Join::InParty => s.party_fights || s.attacked,
-        Join::HostileNear => s.hostile_near || s.attacked,
     }
 }
 
@@ -122,33 +99,6 @@ mod tests {
         assert_eq!(s(Some("cult"), Some("cult")), Stance::Hostile);
         assert_eq!(s(Some("town"), Some("town")), Stance::Friendly);
         assert_eq!(s(Some("town"), Some("beasts")), Stance::Hostile);
-    }
-
-    #[test]
-    fn joining_reads_only_the_condition_and_the_situation() {
-        let all = [
-            Join::HostileNear,
-            Join::InParty,
-            Join::Attacked,
-            Join::Never,
-        ];
-        let calm = Seen::default();
-        assert!(all.iter().all(|j| !joins(*j, &calm)));
-        let hit = Seen {
-            attacked: true,
-            ..calm
-        };
-        assert_eq!(all.map(|j| joins(j, &hit)), [true, true, true, false]);
-        let near = Seen {
-            hostile_near: true,
-            ..calm
-        };
-        assert_eq!(all.map(|j| joins(j, &near)), [true, false, false, false]);
-        let party = Seen {
-            party_fights: true,
-            ..calm
-        };
-        assert_eq!(all.map(|j| joins(j, &party)), [false, true, false, false]);
     }
 
     struct Two;

@@ -14,7 +14,7 @@
 //! 东西上不叠加），[`Count::Every`] 每个成立的那一边各算一次（给的每一份各算一份）。结果按行、
 //! 再按那一边的先后，同一个场合永远给出同一个答案。
 //!
-//! 限次（同一个出手的人每轮几次、对同一个目标每局几次）记在 [`Uses`] 里：读法不改它，游戏
+//! 限次（同一个出手的人每轮几次、对同一个目标每局几次）记在 [`rules::uses::Uses`](super::uses::Uses) 里：读法不改它，游戏
 //! 在行真的发生时记一笔，在 [`Scene::open`] 里问它，在轮、局、重算的边界上清掉。
 //!
 //! 结果是什么（产出的修正、一句要执行的句式）由游戏执行，这里不管。
@@ -136,57 +136,6 @@ where
     }
 }
 
-/// 限次的账：谁、哪一行、记在哪一本上（游戏的：每回合的、每场的……）。存档里就是一列
-/// （谁、哪一行、哪一本）。
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-#[serde(transparent)]
-pub struct Uses<W, R, B> {
-    marks: Vec<(W, R, B)>,
-}
-
-impl<W, R, B> Default for Uses<W, R, B> {
-    fn default() -> Self {
-        Uses { marks: Vec::new() }
-    }
-}
-
-impl<W: Copy + Eq, R: Copy + Eq, B: Copy + Eq> Uses<W, R, B> {
-    /// 记一笔。
-    pub fn note(&mut self, who: W, row: R, book: B) {
-        self.marks.push((who, row, book));
-    }
-
-    /// `who` 在 `book` 上用过这一行几次。
-    pub fn count(&self, who: W, row: R, book: B) -> usize {
-        self.marks
-            .iter()
-            .filter(|x| **x == (who, row, book))
-            .count()
-    }
-
-    /// 还没到 `cap` 次（没有上限的总是没到）。
-    pub fn under(&self, cap: Option<u32>, who: W, row: R, book: B) -> bool {
-        cap.is_none_or(|n| self.count(who, row, book) < n as usize)
-    }
-
-    /// 只留下 `keep` 说留的几本。
-    pub fn retain(&mut self, keep: impl Fn(B) -> bool) {
-        self.marks.retain(|x| keep(x.2));
-    }
-
-    /// 全清。
-    pub fn clear(&mut self) {
-        self.marks.clear();
-    }
-}
-
-impl<W, R, B> Uses<W, R, B> {
-    /// 一笔都没记。
-    pub fn is_empty(&self) -> bool {
-        self.marks.is_empty()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,18 +196,5 @@ mod tests {
             .collect();
         assert_eq!(every, vec![(0, 0), (0, 2)]);
         assert_eq!(read(&s, 0, Count::Every).count(), 0);
-    }
-
-    #[test]
-    fn uses_are_kept_per_book() {
-        let mut u: Uses<usize, u32, bool> = Uses::default();
-        u.note(1, 7, false);
-        u.note(2, 7, true);
-        assert!(!u.under(Some(1), 1, 7, false));
-        assert!(u.under(Some(1), 1, 7, true));
-        assert!(u.under(None, 1, 7, false));
-        u.retain(|per_target| per_target);
-        assert!(u.under(Some(1), 1, 7, false));
-        assert_eq!(u.count(2, 7, true), 1);
     }
 }

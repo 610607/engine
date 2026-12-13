@@ -18,12 +18,13 @@
 //! 看穿，胆小的怕威吓、骄傲的被惹恼），写在一张反应表里，读法是 `rules::react`。
 
 use engine::data::grammar::meet::Meet;
-use engine::rules::contest::{Limit, Points};
+use engine::rules::contest::Points;
 use engine::rules::react::{self, Count};
 use engine::rules::tags::{Bag, TagRules};
 use engine::rules::turns;
 use engine::rules::turns::{Beat, Decide, Flow, Question, Session, Turns};
 use engine::rules::turns::{Preset, Replay};
+use engine::rules::uses::Uses;
 use serde::Deserialize;
 
 /// 一个商人。
@@ -52,7 +53,7 @@ struct Merchant {
     /// 被动点：每个出价轮补满一点。
     pp: Points,
     /// 用过的主动技能（一局各一次）。
-    used: Limit<Tag>,
+    used: Uses<Tag>,
 }
 
 fn merchant(coins: i32, hp: i32, atk: i32, dog: i32, temper: bool) -> Merchant {
@@ -70,7 +71,7 @@ fn merchant(coins: i32, hp: i32, atk: i32, dog: i32, temper: bool) -> Merchant {
         tags: Bag::new(),
         skills: Bag::new(),
         pp: one(),
-        used: Limit::new(1),
+        used: Uses::default(),
     }
 }
 
@@ -164,7 +165,7 @@ impl Market {
 
     /// 主动技能：`who` 对卖主用 `skill`。
     fn persuade(&mut self, who: usize, skill: Tag) {
-        self.merchants[who].used.take(skill);
+        self.merchants[who].used.take(1, skill);
         let rows = self.hits(skill, None);
         self.note(format!("m{who} uses {skill:?}"));
         for r in rows {
@@ -247,7 +248,7 @@ impl Market {
 // 被动点起反应（激将）。同一个技能对不同性格的人，结果不同。
 
 /// 标签：性格（卖主和商人身上的）和技能带的。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 enum Tag {
     Vain,
@@ -372,7 +373,7 @@ impl Bidding<'_, '_> {
             .skills
             .keys()
             .map(Tag::of)
-            .filter(|s| ACTIVE.contains(s) && me.used.open(s))
+            .filter(|s| ACTIVE.contains(s) && me.used.under(Some(1), *s))
             .map(Bid::Skill)
             .collect();
         options.extend(skills.iter().cloned());

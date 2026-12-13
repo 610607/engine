@@ -17,7 +17,6 @@
 //! - 两种推法都行：每一刻把所有人过一遍（`tests/bridge_letter.rs`），或者只在日程到点时叫醒
 //!   某几个人（`tests/npc_town.rs`，人多时用这个）。走路和“到了做什么”是游戏的（走法用
 //!   `rules::space` 和 `rules::walk`）。
-//! - 参战条件（`rules::sides::joins`）在游戏的优先表里当一行用：“眼下该打”成立就接下“打”。
 
 use crate::kernel::cols::Row;
 use crate::rules::agenda::{Agenda, Commit};

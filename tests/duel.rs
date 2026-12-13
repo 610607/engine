@@ -2,7 +2,7 @@
 //! （docs/timing.md）：响应在外（`contest::Stack`，后加的先结算），自动连锁在内
 //! （`chain::emit`，先进先出、带查档点），档位（`rules::band`）、标签袋
 //! （`rules::tags`）、数量写法（`data::grammar::amount`）、条件式和另一个量的几成比、限次
-//! （`react::Uses`）。只用可复用层，不认识 tower。
+//! （`rules::uses`）。只用可复用层，不认识 tower。
 //!
 //! 规则（这个小游戏自己的）：
 //!
@@ -23,9 +23,9 @@ use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
 use engine::rules::bus::Counts;
 use engine::rules::chain::{self, Cascade, Chained};
 use engine::rules::cond::{self, World};
-use engine::rules::contest::{Limit, Links, Resolve, Stack};
-use engine::rules::react::Uses;
+use engine::rules::contest::{Links, Resolve, Stack};
 use engine::rules::tags::{Bag, TagRules};
+use engine::rules::uses::Uses;
 use serde::{Deserialize, Serialize};
 
 // ---- 词汇 -------------------------------------------------------------------
@@ -163,9 +163,9 @@ struct Game {
     rng: Rng,
     bands: Bands<usize>,
     cascade: Cascade<Ev>,
-    counters: Limit<usize>,
+    counters: Uses<usize>,
     /// 进背水回血：每人每场一次（行 0、账本 0）。
-    uses: Uses<usize, u8, u8>,
+    uses: Uses<(usize, u8)>,
     counts: Counts<Happened>,
     log: Vec<String>,
     /// 读条件时看谁。
@@ -186,7 +186,7 @@ impl Game {
             rng: Rng::new(seed),
             bands: Bands::new(),
             cascade: Cascade::new(3),
-            counters: Limit::new(1),
+            counters: Uses::default(),
             uses: Uses::default(),
             counts: Counts::new(),
             log: Vec::new(),
@@ -309,8 +309,7 @@ impl Chained<Ev> for Game {
             }
             Happened::Crossed => {
                 self.me = e.on;
-                if e.to == 0 && cond::holds(self, &rally_if()) && self.uses.count(e.on, 0, 0) == 0 {
-                    self.uses.note(e.on, 0, 0);
+                if e.to == 0 && cond::holds(self, &rally_if()) && self.uses.take(1, (e.on, 0)) {
                     self.hurt(e.on, -2);
                     self.log.push(format!("p{} rallies", e.on));
                 }
@@ -343,7 +342,7 @@ impl Links<Link> for Game {
         if last.by == side || self.over() || self.rng.below(3) != 0 {
             return None;
         }
-        self.counters.take(side).then_some(Link {
+        self.counters.take(1, side).then_some(Link {
             by: side,
             card: Card::Counter,
         })
