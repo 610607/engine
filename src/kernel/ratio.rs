@@ -135,6 +135,25 @@ impl Ratio {
     }
 }
 
+/// 余数累加：按时间攒的小数（回复 = 上限 × 系数 × 时间）不丢零头，够 1 才交出 1。一口气攒一大段
+/// 和一小段一小段攒，交出去的总数一样。存档要存 `rem`。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Carry {
+    /// 攒着还没交出去的，单位是 `1 / den`。
+    pub rem: i64,
+}
+
+impl Carry {
+    /// 攒 `num / den`（`den` 大于 0，每次用同一个 `den`），交出整数部分，零头留着。
+    pub fn take(&mut self, num: i64, den: i64) -> i64 {
+        assert!(den > 0, "carry denominator must be positive");
+        let total = self.rem as i128 + num as i128;
+        let out = total.div_euclid(den as i128);
+        self.rem = total.rem_euclid(den as i128) as i64;
+        clamp(out)
+    }
+}
+
 /// 向下取整的整除（往负无穷）。
 fn floor_div(n: i128, d: i128) -> i128 {
     n.div_euclid(d) - if d < 0 && n.rem_euclid(d) != 0 { 1 } else { 0 }
