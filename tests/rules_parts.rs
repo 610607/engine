@@ -16,6 +16,8 @@
 //! - 相对对象：挑出来的都在场、按先后、和逐个看的答案一样；同伴和对方不相交。
 //! - 定点倍率：乘出来的是精确值向下取整、四舍五入最多多一；乘方是一步步连乘；和“另一个量的几成”
 //!   比（交叉相乘）与先乘出来再比整数的答案一致；写成小数字符串读回来不变。
+//! - 标签袋：随便一串加、拿、清、翻页之后，和笨办法（一张表逐个改）的答案一样；层数在 1 到上限
+//!   之间；溢出等于超出的数；一个互斥组最多一个；按编号升序不重复；存读不变。
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use engine::kernel::cols::Row;
@@ -36,6 +38,7 @@ use engine::rules::space::shape::{self, Area};
 use engine::rules::space::sight::{self, Opaque};
 use engine::rules::space::zones::Zones;
 use engine::rules::space::{self, Graph};
+use engine::rules::tags::{Bag, TagRules};
 
 const METRICS: [Metric; 2] = [Metric::Manhattan, Metric::Chebyshev];
 
@@ -1045,5 +1048,87 @@ fn comparing_with_a_part_agrees_with_the_product() {
             x.0.abs() % ratio::ONE
         );
         assert_eq!(serde_json::from_str::<Ratio>(&text).unwrap(), x, "{text}");
+    }
+}
+
+/// 标签袋对照笨办法：0..12 号标签，上限 1..4，4..8 号分两组互斥，偶数号翻页抄给它加 12。
+#[test]
+fn a_tag_bag_matches_the_naive_table() {
+    use std::collections::BTreeMap;
+    struct R;
+    impl TagRules for R {
+        fn cap(&self, t: u32) -> i32 {
+            (t % 4 + 1) as i32
+        }
+        fn group(&self, t: u32) -> Option<u32> {
+            (4..8).contains(&t).then_some(t / 6)
+        }
+        fn prev(&self, t: u32) -> Option<u32> {
+            (t < 12 && t % 2 == 0).then_some(t + 12)
+        }
+    }
+    let mut rng = Rng::new(31);
+    for _ in 0..300 {
+        let mut b = Bag::new();
+        let mut naive: BTreeMap<u32, i32> = BTreeMap::new();
+        for _ in 0..60 {
+            let t = rng.below(12);
+            let n = rng.range(-1, 5) as i32;
+            match rng.below(4) {
+                0 | 1 => {
+                    let a = b.add(&R, t, n);
+                    if n > 0 {
+                        let mut out = None;
+                        if let Some(g) = R.group(t) {
+                            let k = naive
+                                .keys()
+                                .copied()
+                                .find(|&k| k != t && R.group(k) == Some(g));
+                            if let Some(k) = k {
+                                out = Some((k, naive.remove(&k).unwrap()));
+                            }
+                        }
+                        let was = naive.get(&t).copied().unwrap_or(0);
+                        let now = (was + n).min(R.cap(t));
+                        naive.insert(t, now);
+                        assert_eq!((a.now, a.over, a.out), (now, was + n - now, out));
+                    }
+                }
+                2 => {
+                    let was = naive.get(&t).copied().unwrap_or(0);
+                    let got = b.take(t, n);
+                    let want = if n > 0 { n.min(was) } else { 0 };
+                    assert_eq!(got, want);
+                    if was - want == 0 {
+                        naive.remove(&t);
+                    } else {
+                        naive.insert(t, was - want);
+                    }
+                }
+                _ => {
+                    let tags: Vec<u32> = (0..12).collect();
+                    let before = naive.clone();
+                    b.page(&R, &tags);
+                    for t in tags {
+                        if let Some(p) = R.prev(t) {
+                            match before.get(&t) {
+                                Some(&n) => naive.insert(p, n.min(R.cap(p))),
+                                None => naive.remove(&p),
+                            };
+                        }
+                    }
+                }
+            }
+            let got: Vec<(u32, i32)> = b.iter().collect();
+            let want: Vec<(u32, i32)> = naive.iter().map(|(&k, &v)| (k, v)).collect();
+            assert_eq!(got, want);
+            assert!(got.windows(2).all(|w| w[0].0 < w[1].0));
+            assert!(got.iter().all(|&(t, n)| 1 <= n && n <= R.cap(t)));
+            for g in 0..2 {
+                assert!(b.keys().filter(|&k| R.group(k) == Some(g)).count() <= 1);
+            }
+        }
+        let s = serde_json::to_string(&b).unwrap();
+        assert_eq!(serde_json::from_str::<Bag>(&s).unwrap(), b);
     }
 }
