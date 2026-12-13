@@ -16,6 +16,7 @@
 //! （`data::grammar::cond` + `rules::cond`）、句式的壳（`data::grammar::sentence`）、量、动词（`rules::verb`）、定时句式
 //! （`rules::sched`）。本地化层只在存档读不了时给报错的文字（`kernel::save` 用它）。
 
+use engine::data::grammar::amount::Amount;
 use engine::data::grammar::sentence::{Part, Sentence};
 use engine::data::grammar::{
     Condition, Counted, Event, Footprint, Hears, Kind, Overlap, Reading, Touches, Verb, VerbSpec,
@@ -25,6 +26,7 @@ use engine::kernel::clock::{self, Timeline};
 use engine::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
 use engine::kernel::rng::Rng;
 use engine::kernel::save::{self, Saved};
+use engine::rules::amount::{self, Source};
 use engine::rules::bus::{self, Counts, Hall, Subs};
 use engine::rules::cond::{self, World};
 use engine::rules::{place, sched, verb};
@@ -112,8 +114,8 @@ impl Vocab for Farm {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "verb", rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
-    /// 给一种资源加 `n`。
-    Add { res: String, n: i64 },
+    /// 给一种资源加 `n`（数量的固定写法，`data::grammar::amount`）。
+    Add { res: String, n: Amount<Farm> },
     /// 种一棵（花一颗种子，找第一个空槽）。
     Plant {},
     /// 自己长一岁。
@@ -253,7 +255,7 @@ const CONTENT: &str = r#"{
        "do": [{"verb": "sell", "n": 4}]},
       {"when": "harvested", "if": {"count": "harvested", "at_least": 3},
        "do": [{"verb": "add", "res": "seed", "n": 1}]},
-      {"when": "sold", "do": [{"verb": "add", "res": "coin", "n": 5}]}
+      {"when": "sold", "do": [{"verb": "add", "res": "coin", "n": {"event": "1.25"}}]}
     ]},
     {"id": "sprout", "plantable": true, "rules": [
       {"when": {"every": 60}, "do": [{"verb": "grow"}]}
@@ -325,6 +327,9 @@ struct FarmState {
     next_id: u32,
     field: ContainerId,
     yard: ContainerId,
+    /// 正在办的那件事带的数（数量写法 `{"event": …}` 读它）；不存档。
+    #[serde(skip)]
+    at_hand: i64,
 }
 
 impl Saved for FarmState {
@@ -374,6 +379,7 @@ impl FarmState {
             next_id: 1,
             field,
             yard,
+            at_hand: 0,
         };
         let house = s.spawn("farmhouse");
         let to = Place {
@@ -437,9 +443,11 @@ impl FarmState {
         )
         .map(|(u, r)| (crowd.who[u].0, r))
         .collect();
+        let outer = std::mem::replace(&mut self.at_hand, ev.n);
         for (holder, r) in due {
             self.perform(holder, &r.then);
         }
+        self.at_hand = outer;
     }
 
     fn perform(&mut self, holder: EntityId, steps: &[Step]) {
@@ -494,8 +502,29 @@ const RUN: [Option<Run>; 5] = [
     Some(sell),
 ];
 
+/// 数量从菜地读：量照条件式的读法，没有标签，事件的数是正在办的那件。
+impl Source<Farm> for FarmState {
+    fn qty(&self, q: Qty) -> i64 {
+        self.read(&match Condition::<Farm>::at_least(q, 0) {
+            Condition::Read(r) => r,
+            _ => unreachable!(),
+        })
+        .unwrap_or(0)
+    }
+    fn stacks(&self, _: ()) -> i64 {
+        0
+    }
+    fn drain(&mut self, _: ()) -> i64 {
+        0
+    }
+    fn event(&self) -> i64 {
+        self.at_hand
+    }
+}
+
 fn add(s: &mut FarmState, _: EntityId, o: &Step) {
     if let Step::Add { res: r, n } = o {
+        let n = amount::value(n, s);
         s.stock[res(r)] += n;
     }
 }
@@ -750,9 +779,25 @@ fn the_farm_registers_its_own_words() {
     let c: Condition<Farm> = serde_json::from_str(text).unwrap();
     assert_eq!(serde_json::to_string(&c).unwrap(), text);
     // 内容里写了没有的资源，读的时候就报出来。
-    assert!(
-        parse(&CONTENT.replace(r#""res": "coin", "n": 5"#, r#""res": "gold", "n": 5"#)).is_err()
+    assert!(parse(&CONTENT.replace(r#""res": "coin", "n""#, r#""res": "gold", "n""#)).is_err());
+    // 数量只认五种固定写法，多写的键报错；写出来再读回来一样。
+    let a: Amount<Farm> = serde_json::from_str(r#"{"of": "ripe", "x": "1.5"}"#).unwrap();
+    assert_eq!(
+        serde_json::from_str::<Amount<Farm>>(&serde_json::to_string(&a).unwrap()).unwrap(),
+        a
     );
+    assert_eq!(
+        serde_json::from_str::<Amount<Farm>>("7").unwrap(),
+        Amount::Flat(7)
+    );
+    for bad in [
+        r#"{"of": "ripe", "x": "1.5", "plus": 1}"#,
+        r#"{"of": "ripe"}"#,
+        r#"{"event": 1.5}"#,
+        r#""5""#,
+    ] {
+        assert!(serde_json::from_str::<Amount<Farm>>(bad).is_err(), "{bad}");
+    }
     // 订阅表：农舍的五条按事件分好。
     let house = &content().defs[def("farmhouse")];
     assert_eq!(house.subs.of(Happened::Clock), &[0, 1, 2]);

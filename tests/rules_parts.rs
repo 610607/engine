@@ -22,6 +22,7 @@
 //!   首尾档不同的那些，一人一量最多一件，到的是最后的档；过去又回来不交，连着查两次第二次是空的；
 //!   带回线时在两条线之间来回永远不交；带查档点的连锁一定停，层数不超过上限，截断以后状态照样
 //!   一致；同种子跑两遍事件序列逐件相同。
+//! - 余数累加：一口气攒一大段和随便切成小段攒，交出的总数一样、剩的零头一样，零头总在 0 到分母之间。
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use engine::kernel::cols::Row;
@@ -1360,5 +1361,24 @@ fn hysteresis_never_reports_between_the_lines() {
         assert!(!b.wrote(0u8, band, now));
         band = now;
         b.settle(|_| panic!("no crossing between the lines"));
+    }
+}
+
+#[test]
+fn carrying_in_pieces_equals_carrying_at_once() {
+    use engine::kernel::ratio::Carry;
+    let mut rng = Rng::new(41);
+    for _ in 0..2000 {
+        let den = rng.range(1, 10_000) as i64;
+        let start = rng.range(0, den as i32 - 1) as i64;
+        let parts: Vec<i64> = (0..rng.below(20))
+            .map(|_| rng.range(-5_000, 50_000) as i64)
+            .collect();
+        let mut once = Carry { rem: start };
+        let all = once.take(parts.iter().sum(), den);
+        let mut piece = Carry { rem: start };
+        let got: i64 = parts.iter().map(|&p| piece.take(p, den)).sum();
+        assert_eq!((got, piece), (all, once));
+        assert!((0..den).contains(&piece.rem));
     }
 }
