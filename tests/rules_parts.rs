@@ -14,6 +14,7 @@
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 //! - 连锁：办的顺序就是按层广度优先；超过上限的正好是被截断的那些。
 //! - 相对对象：挑出来的都在场、按先后、和逐个看的答案一样；同伴和对方不相交。
+//! - 定点倍率：乘出来的是精确值向下取整、四舍五入最多多一；乘方是一步步连乘。
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use idle_engine::kernel::cols::Row;
@@ -25,6 +26,7 @@ use idle_engine::rules::agenda::Commit;
 use idle_engine::rules::bus::Cascade;
 use idle_engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
 use idle_engine::rules::lasts::{self, Lasts};
+use idle_engine::rules::ratio::{self, Ratio};
 use idle_engine::rules::reveal::{self, Face, Sight};
 use idle_engine::rules::sched::{self, Countdown, Schedule};
 use idle_engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
@@ -995,5 +997,24 @@ fn countdowns_fire_by_elapsed_time_however_the_steps_are_cut() {
         };
         assert_eq!(n_carry, want);
         assert!(n_fresh <= n_carry);
+    }
+}
+
+#[test]
+fn ratios_floor_the_exact_product() {
+    let mut rng = Rng::new(13);
+    for _ in 0..2000 {
+        let x = rng.next_u64() as i64 >> rng.below(64);
+        let r = Ratio(rng.range(-40_000, 40_000) as i64);
+        let exact = x as i128 * r.0 as i128;
+        let one = ratio::ONE as i128;
+        let got = r.of(x) as i128;
+        if got != i64::MAX as i128 && got != i64::MIN as i128 {
+            assert!(got * one <= exact && exact < (got + 1) * one, "{x} {r:?}");
+        }
+        assert!((0..=1).contains(&(r.of_round(x) as i128 - got)));
+        let n = rng.below(12);
+        let small = Ratio(rng.range(5_000, 15_000) as i64);
+        assert_eq!(small.pow(n + 1), small.pow(n).then(small));
     }
 }
