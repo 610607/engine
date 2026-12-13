@@ -20,6 +20,7 @@
 use engine::data::grammar::meet::Meet;
 use engine::rules::contest::{Limit, Points};
 use engine::rules::react::{self, Count};
+use engine::rules::tags::{Bag, TagRules};
 use engine::rules::turns;
 use engine::rules::turns::{Beat, Decide, Flow, Question, Session, Turns};
 use engine::rules::turns::{Preset, Replay};
@@ -44,10 +45,10 @@ struct Merchant {
     brawling: bool,
     /// 退出了集市（钱不够了、不出了、或者被打倒了）。
     out: bool,
-    /// 性格标签。
-    tags: Vec<Tag>,
+    /// 性格标签（规则层的标签袋 `rules::tags`）。
+    tags: Bag,
     /// 谈判技能（技能类似物）：主动的轮到自己时花行动点用，被动的在别人出价时花被动点用。
-    skills: Vec<Tag>,
+    skills: Bag,
     /// 被动点：每个出价轮补满一点。
     pp: Points,
     /// 用过的主动技能（一局各一次）。
@@ -66,8 +67,8 @@ fn merchant(coins: i32, hp: i32, atk: i32, dog: i32, temper: bool) -> Merchant {
         rejected: false,
         brawling: false,
         out: false,
-        tags: Vec::new(),
-        skills: Vec::new(),
+        tags: Bag::new(),
+        skills: Bag::new(),
         pp: one(),
         used: Limit::new(1),
     }
@@ -81,8 +82,8 @@ fn one() -> Points {
 /// 带性格标签和谈判技能的商人（不打架）。
 fn trader(coins: i32, tags: &[Tag], skills: &[Tag]) -> Merchant {
     Merchant {
-        tags: tags.to_vec(),
-        skills: skills.to_vec(),
+        tags: bag(tags),
+        skills: bag(skills),
         ..merchant(coins, 50, 3, 0, false)
     }
 }
@@ -109,7 +110,7 @@ struct Market {
     /// 选择者停在这一问上。
     paused: Option<BidAsk>,
     /// 卖主的性格标签。
-    seller_tags: Vec<Tag>,
+    seller_tags: Bag,
     /// 谈判改过的底价倍数（万分比，起点一万）。
     floor_bp: i32,
     /// 卖主不肯卖给的人（被威吓惹恼了）。
@@ -133,7 +134,7 @@ impl Market {
             tick: 0,
             log: Vec::new(),
             paused: None,
-            seller_tags: Vec::new(),
+            seller_tags: Bag::new(),
             floor_bp: 10_000,
             spurned: Vec::new(),
             table: serde_json::from_str(TABLE).unwrap(),
@@ -149,8 +150,8 @@ impl Market {
     /// `rules::react`，两边带什么的写法和界城的反应表一样（`Meet`）。
     fn hits(&self, skill: Tag, other: Option<usize>) -> Vec<usize> {
         let theirs = |t: Tag| match other {
-            None => self.seller_tags.contains(&t),
-            Some(o) => self.merchants[o].tags.contains(&t),
+            None => self.seller_tags.has(t as u32),
+            Some(o) => self.merchants[o].tags.has(t as u32),
         };
         let s = react::scene(
             || 0..self.table.len(),
@@ -198,7 +199,7 @@ impl Market {
             if g == who || self.merchants[g].out || !self.merchants[g].pp.left() {
                 continue;
             }
-            for skill in self.merchants[g].skills.clone() {
+            for skill in self.merchants[g].skills.clone().keys().map(Tag::of) {
                 let rows = self.hits(skill, Some(who));
                 if !rows.iter().any(|&r| self.table[r].raise) || !self.merchants[g].pp.left() {
                     continue;
@@ -261,6 +262,47 @@ enum Tag {
     Threat,
     /// 激将（被动：有人出价被拒时，撩拨他再加一档）。
     Goad,
+}
+
+impl Tag {
+    const ALL: [Tag; 9] = [
+        Tag::Vain,
+        Tag::Shrewd,
+        Tag::Timid,
+        Tag::Proud,
+        Tag::Rash,
+        Tag::Calm,
+        Tag::Praise,
+        Tag::Threat,
+        Tag::Goad,
+    ];
+    fn of(k: u32) -> Tag {
+        Tag::ALL[k as usize]
+    }
+}
+
+/// 标签的规矩：都只论有没有；急躁和沉着、胆小和骄傲各是一个互斥组（同一个人只能带一个）。
+struct Rules;
+
+impl TagRules for Rules {
+    fn cap(&self, _: u32) -> i32 {
+        1
+    }
+    fn group(&self, t: u32) -> Option<u32> {
+        match Tag::of(t) {
+            Tag::Rash | Tag::Calm => Some(0),
+            Tag::Timid | Tag::Proud => Some(1),
+            _ => None,
+        }
+    }
+}
+
+fn bag(tags: &[Tag]) -> Bag {
+    let mut b = Bag::new();
+    for &t in tags {
+        b.add(&Rules, t as u32, 1);
+    }
+    b
 }
 
 /// 主动技能。
@@ -328,9 +370,10 @@ impl Bidding<'_, '_> {
         }
         let skills: Vec<Bid> = me
             .skills
-            .iter()
+            .keys()
+            .map(Tag::of)
             .filter(|s| ACTIVE.contains(s) && me.used.open(s))
-            .map(|s| Bid::Skill(*s))
+            .map(Bid::Skill)
             .collect();
         options.extend(skills.iter().cloned());
         if me.rejected {
@@ -775,8 +818,18 @@ fn a_player_who_keeps_bidding_instead_of_fighting_changes_both_games() {
 /// 底价 120 的卖主（带 `seller` 这些性格），两个各有 100 钱的商人；不打架。
 fn haggle(seller: &[Tag], m0: Merchant, m1: Merchant) -> Market {
     let mut m = Market::new(120, vec![m0, m1]);
-    m.seller_tags = seller.to_vec();
+    m.seller_tags = bag(seller);
     m
+}
+
+/// 性格放在规则层的标签袋里：急躁和沉着互斥，变急躁的人就不再沉着。
+#[test]
+fn temper_is_one_of_a_group() {
+    let mut m = trader(100, &[Tag::Calm, Tag::Timid], &[]);
+    let a = m.tags.add(&Rules, Tag::Rash as u32, 1);
+    assert_eq!(a.out, Some((Tag::Calm as u32, 1)));
+    assert!(m.tags.has(Tag::Rash as u32) && !m.tags.has(Tag::Calm as u32));
+    assert!(m.tags.has(Tag::Timid as u32));
 }
 
 #[test]
