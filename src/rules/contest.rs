@@ -9,8 +9,8 @@
 //!
 //! - [`Pools`]：按名字的一组点数（费用、魔力、体力、金钱……），每种自己的补法（补满、每轮加几、
 //!   不补）；一次付好几种，要么全付要么不付。
-//! - [`Chain`]：连锁。发动一件事以后，各方轮流可以响应（加一环），都不响应了再结算；每结算一环之前
-//!   各方还能再响应。结算顺序可选：后加的先结算、先加的先结算，或游戏自己排（比如按速度）。限次照
+//! - [`Stack`]：响应。发动一件事以后，各方轮流可以响应（加一环），都不响应了再结算；每结算一环之前
+//!   各方还能再响应（卡牌游戏叫“连锁”；这里叫响应，和自动引出的 `bus::Cascade` 分开）。结算顺序可选：后加的先结算、先加的先结算，或游戏自己排（比如按速度）。限次照
 //!   [`Limit`] 算，由游戏在响应时问。
 
 /// 一种点数：现在几点、补满是几点。花之前先问够不够（[`Points::can`]）；有的效果能让它暂时
@@ -201,7 +201,7 @@ impl<K: Copy + PartialEq> Pools<K> {
     }
 }
 
-/// 连锁里的结算顺序。
+/// 响应里的结算顺序。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Resolve {
     /// 后加的先结算（卡牌的连锁）。
@@ -213,7 +213,7 @@ pub enum Resolve {
     Ranked,
 }
 
-/// 游戏给的：一条连锁里谁能响应、怎么排、结算时做什么。`L` 是一环（谁发动了什么、对着谁）。
+/// 游戏给的：一叠响应里谁能响应、怎么排、结算时做什么。`L` 是一环（谁发动了什么、对着谁）。
 pub trait Links<L> {
     /// 有几方能响应（轮流问，从 0 开始）。
     fn sides(&self) -> usize;
@@ -227,16 +227,18 @@ pub trait Links<L> {
     fn resolve(&mut self, link: L);
 }
 
-/// 一条连锁：还没结算的环，按加进来的先后。
+/// 响应（卡牌游戏叫“连锁”，这里叫响应，和 `rules::bus::Cascade` 的自动连锁分开）：还没结算的环，
+/// 按加进来的先后。结算一环时，游戏在 [`Links::resolve`] 里跑一趟完整的自动连锁
+/// （`Cascade::run_settled`），所以下一轮响应看到的是查过档的局面（docs/timing.md）。
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Chain<L> {
+pub struct Stack<L> {
     links: Vec<L>,
     order: Resolve,
 }
 
-impl<L> Chain<L> {
+impl<L> Stack<L> {
     pub fn new(order: Resolve) -> Self {
-        Chain {
+        Stack {
             links: Vec::new(),
             order,
         }

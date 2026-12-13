@@ -34,7 +34,7 @@ use engine::rules::agenda::Commit;
 use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
 use engine::rules::bus::Cascade;
 use engine::rules::bus::Settle;
-use engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
+use engine::rules::contest::{Limit, Links, Points, Pools, Refill, Resolve, Stack};
 use engine::rules::lasts::{self, Lasts};
 use engine::rules::ratio::{self, Ratio};
 use engine::rules::reveal::{self, Face, Sight};
@@ -843,7 +843,7 @@ fn a_chain_resolves_every_link_once_in_the_chosen_order() {
                 resolved: 0,
                 asks: Vec::new(),
             };
-            let mut c = Chain::new(order);
+            let mut c = Stack::new(order);
             c.push((1, 0, 1));
             let done = c.run(&mut d, 1);
             // 每一环结算一次，限次照算。
