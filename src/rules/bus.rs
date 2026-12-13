@@ -9,7 +9,8 @@
 //!   顺序、每个听众按自己表里的先后，问游戏“这个听众这会儿听不听”“这条的条件成立没有”，成立的
 //!   交回去由发事件的地方执行。
 //! - **计数**（[`count`]）：条件式里有人数它（`{"count": …}`）的事件，这一轮发生了几次。
-//! - **连锁**（[`Cascade`]）：引出的事先进先出排队，一层层往下，超过上限截断并记数。
+//! - **连锁**（[`Cascade`]）：引出的事先进先出排队，一层层往下，超过上限截断并记数；可以带查档点
+//!   （[`Cascade::run_settled`]）：每办完一件事查一次档，跨档的事深一层（`rules::band`）。
 //!
 //! 这个游戏的地图上的分发在 `mech/bus.rs`，战斗里的在 `battle/listen.rs`。
 
@@ -283,6 +284,40 @@ impl<E> Cascade<E> {
         self.done();
         ok
     }
+
+    /// 发一件事，没在办就连着办完，带查档点（时序见 `rules::band`、docs/timing.md）：
+    /// 先在第 0 层查一次（顶层那一段写过的量，查出的跨档排在刚发的事后面，第 1 层），之后每办完
+    /// 一件查一次（查出的比它深一层）。已经在办时只排队。返回这件排上没有。
+    pub fn run_settled(&mut self, e: E, g: &mut impl Settle<E>) -> bool {
+        let ok = self.emit(e).is_some();
+        if !self.busy() {
+            self.drain_settled(g);
+        }
+        ok
+    }
+
+    /// 把已经排着的事带查档点办完（见 [`Cascade::run_settled`]）：顶层那一段写完、发完事以后叫它。
+    /// 已经在办时什么也不做。
+    pub fn drain_settled(&mut self, g: &mut impl Settle<E>) {
+        if self.busy() {
+            return;
+        }
+        g.settle(self);
+        while let Some(x) = self.next() {
+            g.handle(self, x);
+            g.settle(self);
+        }
+        self.done();
+    }
+}
+
+/// 带查档点的连锁要游戏做的两件事。
+pub trait Settle<E> {
+    /// 办一件事（办的时候可以往连锁里再发）。
+    fn handle(&mut self, c: &mut Cascade<E>, e: E);
+    /// 查档点：刚办完一件事（或顶层那一段），把这期间写过的量里跨了档的发进连锁
+    /// （`rules::band::Bands::settle`）。没写过带档位的量时什么也不做。
+    fn settle(&mut self, c: &mut Cascade<E>);
 }
 
 #[cfg(test)]
