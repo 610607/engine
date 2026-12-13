@@ -14,6 +14,7 @@
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
 //! - 连锁：办的顺序就是按层广度优先；超过上限的正好是被截断的那些。
 //! - 相对对象：挑出来的都在场、按先后、和逐个看的答案一样；同伴和对方不相交。
+//! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use idle_engine::kernel::cols::Row;
 use idle_engine::kernel::geom::Cell;
@@ -25,7 +26,7 @@ use idle_engine::rules::bus::Cascade;
 use idle_engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
 use idle_engine::rules::lasts::{self, Lasts};
 use idle_engine::rules::reveal::{self, Face, Sight};
-use idle_engine::rules::sched::{self, Schedule};
+use idle_engine::rules::sched::{self, Countdown, Schedule};
 use idle_engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
 use idle_engine::rules::space::floor::{Floor, Steps};
 use idle_engine::rules::space::shape::{self, Area};
@@ -966,5 +967,33 @@ fn aim_matches_looking_one_by_one() {
             .copied()
             .max_by_key(|&t| (f.w[t], std::cmp::Reverse(t)));
         assert_eq!(a(Aim::Top), top.into_iter().collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn countdowns_fire_by_elapsed_time_however_the_steps_are_cut() {
+    let mut rng = Rng::new(9);
+    for _ in 0..300 {
+        let every = 1 + rng.below(50) as i64;
+        let first = 1 + rng.below(60) as i64;
+        let (mut carry, mut fresh) = (Countdown::new(first), Countdown::new(first));
+        let (mut t, mut n_carry, mut n_fresh) = (0i64, 0u64, 0u64);
+        for _ in 0..rng.below(40) {
+            let dt = rng.below(30) as i64;
+            t += dt;
+            n_carry += carry.run_carry(dt, every);
+            if fresh.run(dt) {
+                n_fresh += 1;
+                fresh.reload(every);
+            }
+        }
+        // 第一次在 first，以后每隔 every：到 t 为止到了几次。
+        let want = if t < first {
+            0
+        } else {
+            ((t - first) / every + 1) as u64
+        };
+        assert_eq!(n_carry, want);
+        assert!(n_fresh <= n_carry);
     }
 }

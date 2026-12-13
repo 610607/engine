@@ -11,6 +11,10 @@
 //! - **“每隔多久”的格子**（[`next_after`]、[`due`]、[`missed`]）：按时钟的整倍数，什么也不用存，
 //!   离线一次跳过和逐秒推进经过的是同样的几刻；睡着期间错过了几次一次算出来。
 //!
+//! - **读秒**（[`Countdown`]）：每人一个倒数，推进时减，到零出手再上弦（攻速、每隔几秒的技能）。
+//!   推进是游戏的事（比如只在有对手时推）；上弦分两种：从头数（多出的作废，攻击）和接着数
+//!   （多出的算进下一次，定时技能）。变速只改下一次上弦的间隔，正在数的不动。
+//!
 //! 时钟本身（`kernel::clock`）只问“下一刻是什么时候、这一刻做什么”；游戏把这里的两种排法接到
 //! 它上面（[`Schedule::next`] 和 [`next_after`] 取最早的）。
 
@@ -123,6 +127,49 @@ pub fn missed(next: i64, every: i64, to: i64) -> (u64, i64) {
     (n as u64, next + n * every)
 }
 
+/// 读秒（tower #653 写回）：一个倒数，单位由游戏定（比如毫秒）。见模块说明。
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Countdown {
+    /// 还剩多久；不大于 0 就是到了。
+    pub left: i64,
+}
+
+impl Countdown {
+    /// 过 `first` 以后第一次到。
+    pub fn new(first: i64) -> Countdown {
+        Countdown { left: first }
+    }
+
+    /// 推进 `dt`，到了返回 true（到了以后不上弦就一直是到了）。
+    pub fn run(&mut self, dt: i64) -> bool {
+        self.left -= dt;
+        self.left <= 0
+    }
+
+    /// 从头数：下一次在 `every` 以后，这一次多出的作废。
+    pub fn reload(&mut self, every: i64) {
+        self.left = every;
+    }
+
+    /// 接着数：下一次在这一次该到的那刻再过 `every`，多出的算进去。
+    pub fn carry(&mut self, every: i64) {
+        self.left += every;
+    }
+
+    /// 推进 `dt`，接着数，这段时间里到了几次（`every` 大于 0）。一次推进一大段和一小段一小段推进
+    /// 到的次数一样、剩下的一样。
+    pub fn run_carry(&mut self, dt: i64, every: i64) -> u64 {
+        assert!(every > 0, "every must be positive");
+        self.left -= dt;
+        if self.left > 0 {
+            return 0;
+        }
+        let n = (-self.left) / every + 1;
+        self.left += n * every;
+        n as u64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,5 +224,31 @@ mod tests {
         assert_eq!(next_after([60, 45].into_iter(), 50), Some(60));
         assert_eq!(next_after([60, 45].into_iter(), 60), Some(90));
         assert!(due(45, 90) && !due(45, 100));
+    }
+
+    #[test]
+    fn countdown_reload_drops_the_overshoot_and_carry_keeps_it() {
+        let mut a = Countdown::new(5);
+        assert!(!a.run(3));
+        assert!(a.run(3)); // 多出 1
+        a.reload(5);
+        assert_eq!(a.left, 5);
+        let mut b = Countdown::new(5);
+        b.run(6);
+        b.carry(5);
+        assert_eq!(b.left, 4);
+    }
+
+    #[test]
+    fn run_carry_in_one_go_or_in_steps_agrees() {
+        for (first, every, dt, steps) in [(5, 3, 1, 20), (1, 4, 3, 9), (7, 7, 2, 30), (0, 2, 5, 4)]
+        {
+            let mut one = Countdown::new(first);
+            let n1 = one.run_carry(dt * steps, every);
+            let mut many = Countdown::new(first);
+            let n2: u64 = (0..steps).map(|_| many.run_carry(dt, every)).sum();
+            assert_eq!((n1, one), (n2, many), "{first} {every} {dt} {steps}");
+            assert!(one.left > 0 && one.left <= every);
+        }
     }
 }
