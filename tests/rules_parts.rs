@@ -32,8 +32,7 @@ use engine::kernel::rng::Rng;
 use engine::rules::actor::{self, Cast, Life};
 use engine::rules::agenda::Commit;
 use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
-use engine::rules::bus::Cascade;
-use engine::rules::bus::Settle;
+use engine::rules::chain::{self, Cascade, Chained};
 use engine::rules::contest::{Limit, Links, Points, Pools, Refill, Resolve, Stack};
 use engine::rules::lasts::{self, Lasts};
 use engine::rules::ratio::{self, Ratio};
@@ -889,16 +888,30 @@ fn cascade_is_breadth_first_and_cuts_exactly_past_the_cap() {
             }
             level = next;
         }
-        let mut c = Cascade::new(cap);
-        let mut got = Vec::new();
-        c.run(0usize, |c, e| {
-            got.push((e, c.depth()));
-            for &k in &kids[e] {
-                c.emit(k);
+        struct Tree<'k> {
+            c: Cascade<usize>,
+            kids: &'k [Vec<usize>],
+            got: Vec<(usize, u32)>,
+        }
+        impl Chained<usize> for Tree<'_> {
+            fn cascade(&mut self) -> &mut Cascade<usize> {
+                &mut self.c
             }
-        });
-        assert_eq!(got, want);
-        assert_eq!(c.cut(), want_cut);
+            fn handle(&mut self, e: usize) {
+                self.got.push((e, self.c.depth()));
+                for &k in &self.kids[e] {
+                    self.c.emit(k);
+                }
+            }
+        }
+        let mut t = Tree {
+            c: Cascade::new(cap),
+            kids: &kids,
+            got: Vec::new(),
+        };
+        chain::emit(&mut t, 0);
+        assert_eq!(t.got, want);
+        assert_eq!(t.c.cut(), want_cut);
     }
 }
 
@@ -1186,10 +1199,11 @@ mod banding {
         pub log: Vec<(Ev, u32)>,
         /// 这件事里每人写之前的档、写了没有（对照用）。
         pub first: Vec<Option<u8>>,
+        pub c: Cascade<Ev>,
     }
 
     impl Game {
-        pub fn new(n: usize, seed: u64, back: bool) -> Game {
+        pub fn new(n: usize, seed: u64, back: bool, cap: u32) -> Game {
             let scale = scale(back);
             let mut g = Game {
                 v: vec![100; n],
@@ -1200,6 +1214,7 @@ mod banding {
                 rng: Rng::new(seed),
                 log: Vec::new(),
                 first: vec![None; n],
+                c: Cascade::new(cap),
             };
             for i in 0..n {
                 let b = g.scale.band(100, 100, 0);
@@ -1232,9 +1247,13 @@ mod banding {
         }
     }
 
-    impl Settle<Ev> for Game {
-        fn handle(&mut self, c: &mut Cascade<Ev>, e: Ev) {
-            self.log.push((e, c.depth()));
+    impl Chained<Ev> for Game {
+        fn cascade(&mut self) -> &mut Cascade<Ev> {
+            &mut self.c
+        }
+
+        fn handle(&mut self, e: Ev) {
+            self.log.push((e, self.c.depth()));
             if e.cross.is_some() {
                 // 跨档的反应：有时把量往回拨（制造来回）。
                 if self.rng.below(2) == 0 {
@@ -1249,15 +1268,16 @@ mod banding {
             }
             for _ in 0..self.rng.below(3) {
                 let who = self.rng.below(self.v.len() as u32) as usize;
-                c.emit(Ev {
+                let d = self.rng.range(-20, 21) as i64;
+                self.c.emit(Ev {
                     who,
-                    d: self.rng.range(-20, 21) as i64,
+                    d,
                     cross: None,
                 });
             }
         }
 
-        fn settle(&mut self, c: &mut Cascade<Ev>) {
+        fn settle(&mut self) {
             let mut out: Vec<Crossed<usize>> = Vec::new();
             self.bands.settle(|x| out.push(x));
             // 交出的正好是首尾档不同的，一人一件，到的是现在的档，按人排。
@@ -1278,7 +1298,7 @@ mod banding {
             self.bands.settle(|_| again += 1);
             assert_eq!(again, 0, "settling twice gives nothing");
             for x in out {
-                c.emit(Ev {
+                self.c.emit(Ev {
                     who: x.key,
                     d: 0,
                     cross: Some((x.from, x.to)),
@@ -1293,8 +1313,7 @@ fn bands_report_the_net_crossing_after_each_event() {
     use banding::*;
     for seed in 0..200 {
         let cap = 1 + (seed % 5) as u32;
-        let mut g = Game::new(4, seed, seed % 3 == 0);
-        let mut c: Cascade<Ev> = Cascade::new(cap);
+        let mut g = Game::new(4, seed, seed % 3 == 0, cap);
         for _ in 0..30 {
             // 顶层一段：先写几下，再发一件“打中了”。
             let who = g.rng.below(4) as usize;
@@ -1302,15 +1321,15 @@ fn bands_report_the_net_crossing_after_each_event() {
                 let d = g.rng.range(-50, 51) as i64;
                 g.write(who, d);
             }
-            c.run_settled(
+            chain::emit(
+                &mut g,
                 Ev {
                     who,
                     d: 0,
                     cross: None,
                 },
-                &mut g,
             );
-            assert!(!c.busy());
+            assert!(!g.c.busy());
             assert!(g.log.iter().all(|&(_, d)| d >= 1 && d <= cap));
             for i in 0..4 {
                 g.check(i);
@@ -1324,25 +1343,24 @@ fn bands_report_the_net_crossing_after_each_event() {
             }
         }
         // 同种子再跑一遍，一模一样。
-        let mut h = Game::new(4, seed, seed % 3 == 0);
-        let mut c2: Cascade<Ev> = Cascade::new(cap);
+        let mut h = Game::new(4, seed, seed % 3 == 0, cap);
         for _ in 0..30 {
             let who = h.rng.below(4) as usize;
             for _ in 0..h.rng.below(3) {
                 let d = h.rng.range(-50, 51) as i64;
                 h.write(who, d);
             }
-            c2.run_settled(
+            chain::emit(
+                &mut h,
                 Ev {
                     who,
                     d: 0,
                     cross: None,
                 },
-                &mut h,
             );
         }
         assert_eq!(g.log, h.log);
-        assert_eq!(c.cut(), c2.cut());
+        assert_eq!(g.c.cut(), h.c.cut());
     }
 }
 

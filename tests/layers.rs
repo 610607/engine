@@ -5,7 +5,7 @@ use std::path::Path;
 /// 每层的目录，和它不许提到的模块。
 const LAYERS: &[(&str, &[&str])] = &[
     ("src/l10n", &["kernel", "data", "rules"]),
-    ("src/kernel", &["data", "rules"]),
+    ("src/kernel", &["l10n", "t", "data", "rules"]),
     ("src/data", &["rules"]),
     ("src/rules", &[]),
 ];
