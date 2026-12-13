@@ -1,6 +1,6 @@
 //! 对决（#1 E5）：两人的卡牌小局，没有地图。用来验收数值和标签互相影响的时序
 //! （docs/timing.md）：响应在外（`contest::Stack`，后加的先结算），自动连锁在内
-//! （`bus::Cascade::run_settled`，先进先出、带查档点），档位（`rules::band`）、标签袋
+//! （`chain::emit`，先进先出、带查档点），档位（`rules::band`）、标签袋
 //! （`rules::tags`）、数量写法（`data::grammar::amount`）、条件式和另一个量的几成比、限次
 //! （`react::Uses`）。只用可复用层，不认识 tower。
 //!
@@ -20,7 +20,8 @@ use engine::kernel::ratio::Ratio;
 use engine::kernel::rng::Rng;
 use engine::rules::amount::{self, Source};
 use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
-use engine::rules::bus::{Cascade, Counts, Settle};
+use engine::rules::bus::Counts;
+use engine::rules::chain::{self, Cascade, Chained};
 use engine::rules::cond::{self, World};
 use engine::rules::contest::{Limit, Links, Resolve, Stack};
 use engine::rules::react::Uses;
@@ -209,10 +210,10 @@ impl Game {
     }
 
     /// 打一下：掉血，再发一件“挨打”。
-    fn hit(&mut self, who: usize, n: i64, c: &mut Cascade<Ev>) {
+    fn hit(&mut self, who: usize, n: i64) {
         self.hurt(who, n);
         self.log.push(format!("p{who} -{n} hp {}", self.f[who].hp));
-        c.emit(Ev {
+        self.cascade.emit(Ev {
             kind: Happened::Hit,
             on: who,
             from: 0,
@@ -222,12 +223,11 @@ impl Game {
 
     fn play(&mut self, l: Link) {
         let foe = 1 - l.by;
-        let mut c = std::mem::replace(&mut self.cascade, Cascade::new(0));
         match l.card {
             Card::Strike => {
                 let a = strike(self.f[l.by].bag.has(Tag::Desperate as u32));
                 let n = amount::value(&a, &mut At_(self, l.by));
-                self.hit(foe, n, &mut c);
+                self.hit(foe, n);
             }
             Card::Ignite => {
                 let over = self.f[foe].bag.add(&Rules, Tag::Burn as u32, 2).over;
@@ -242,13 +242,12 @@ impl Game {
             Card::Detonate => {
                 let n = amount::value(&detonate(), &mut At_(self, foe));
                 if n > 0 {
-                    self.hit(foe, n, &mut c);
+                    self.hit(foe, n);
                 }
             }
-            Card::Counter => self.hit(foe, 2, &mut c),
+            Card::Counter => self.hit(foe, 2),
         }
-        c.drain_settled(self);
-        self.cascade = c;
+        chain::drain(self);
         // 结算完一环：查过档了，标签和档对得上。
         assert!(!self.bands.pending());
         for f in &self.f {
@@ -292,8 +291,12 @@ impl World<Duel> for Game {
     }
 }
 
-impl Settle<Ev> for Game {
-    fn handle(&mut self, c: &mut Cascade<Ev>, e: Ev) {
+impl Chained<Ev> for Game {
+    fn cascade(&mut self) -> &mut Cascade<Ev> {
+        &mut self.cascade
+    }
+
+    fn handle(&mut self, e: Ev) {
         match e.kind {
             Happened::Hit => {
                 // 挨打时身上有灼烧：按层数掉血，不算挨打。
@@ -310,18 +313,17 @@ impl Settle<Ev> for Game {
                     self.hurt(e.on, -2);
                     self.log.push(format!("p{} rallies", e.on));
                 }
-                let _ = c;
             }
         }
     }
 
-    fn settle(&mut self, c: &mut Cascade<Ev>) {
+    fn settle(&mut self) {
         let mut out: Vec<Crossed<usize>> = Vec::new();
         self.bands.settle(|x| out.push(x));
         for x in out {
             self.log
                 .push(format!("p{} band {} -> {}", x.key, x.from, x.to));
-            c.emit(Ev {
+            self.cascade.emit(Ev {
                 kind: Happened::Crossed,
                 on: x.key,
                 from: x.from,
@@ -417,8 +419,7 @@ fn a_crossing_undone_in_the_same_event_is_not_reported() {
         "the tag follows at once"
     );
     g.hurt(0, -4); // 12：回来
-    let mut c = Cascade::new(3);
-    c.drain_settled(&mut g);
+    chain::drain(&mut g);
     assert!(!g.log.iter().any(|l| l.contains("band")), "{:#?}", g.log);
 }
 

@@ -7,7 +7,6 @@
 //! [`Saved`] for its state.
 
 use crate::kernel::hash::fnv64;
-use crate::t;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -44,6 +43,49 @@ pub struct SaveInfo {
     pub saved_at: i64,
 }
 
+/// Why a save was refused. The engine layer carries no text: [`SaveError::key`] is the catalog
+/// key (the engine's own `locales/<lang>/core.json` has a sentence for each), the fields are its
+/// arguments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SaveError {
+    /// Not a save envelope at all (`err`: what the parser said).
+    Unreadable {
+        err: String,
+    },
+    /// Another game's format tag.
+    NotOurs,
+    TooNew {
+        version: u32,
+        current: u32,
+    },
+    TooOld {
+        version: u32,
+        current: u32,
+    },
+    Checksum,
+    /// The envelope is fine but the state inside does not fit the game's type.
+    BadShape {
+        err: String,
+    },
+}
+
+impl SaveError {
+    pub fn key(&self) -> &'static str {
+        match self {
+            SaveError::Unreadable { .. } => "err.save.unreadable",
+            SaveError::NotOurs => "err.save.not_ours",
+            SaveError::TooNew { .. } => "err.save.too_new",
+            SaveError::TooOld { .. } => "err.save.too_old",
+            SaveError::Checksum => "err.save.checksum",
+            SaveError::BadShape { .. } => "err.save.bad_shape",
+        }
+    }
+}
+
+fn unreadable(e: serde_json::Error) -> SaveError {
+    SaveError::Unreadable { err: e.to_string() }
+}
+
 pub fn encode<S: Saved>(state: &S) -> String {
     let value = serde_json::to_value(state).expect("state serialises");
     let body = serde_json::to_string(&value).expect("value serialises");
@@ -59,9 +101,8 @@ pub fn encode<S: Saved>(state: &S) -> String {
     serde_json::to_string(&env).expect("envelope serialises")
 }
 
-pub fn info(json: &str) -> Result<SaveInfo, String> {
-    let env: Envelope =
-        serde_json::from_str(json).map_err(|e| t!("err.save.unreadable", err = e))?;
+pub fn info(json: &str) -> Result<SaveInfo, SaveError> {
+    let env: Envelope = serde_json::from_str(json).map_err(unreadable)?;
     Ok(SaveInfo {
         version: env.version,
         revision: env.revision,
@@ -70,31 +111,23 @@ pub fn info(json: &str) -> Result<SaveInfo, String> {
     })
 }
 
-pub fn decode<S: Saved>(json: &str) -> Result<S, String> {
-    let env: Envelope =
-        serde_json::from_str(json).map_err(|e| t!("err.save.unreadable", err = e))?;
+pub fn decode<S: Saved>(json: &str) -> Result<S, SaveError> {
+    let env: Envelope = serde_json::from_str(json).map_err(unreadable)?;
     if env.format != S::FORMAT {
-        return Err(t!("err.save.not_ours"));
+        return Err(SaveError::NotOurs);
     }
-    if env.version > S::VERSION {
-        return Err(t!(
-            "err.save.too_new",
-            version = env.version,
-            current = S::VERSION
-        ));
+    let (version, current) = (env.version, S::VERSION);
+    if version > current {
+        return Err(SaveError::TooNew { version, current });
     }
-    if env.version < S::VERSION {
-        return Err(t!(
-            "err.save.too_old",
-            version = env.version,
-            current = S::VERSION
-        ));
+    if version < current {
+        return Err(SaveError::TooOld { version, current });
     }
-    let body = serde_json::to_string(&env.state).map_err(|e| e.to_string())?;
+    let body = serde_json::to_string(&env.state).map_err(unreadable)?;
     if fnv64(body.as_bytes()) != env.checksum {
-        return Err(t!("err.save.checksum"));
+        return Err(SaveError::Checksum);
     }
-    serde_json::from_value(env.state).map_err(|e| t!("err.save.bad_shape", err = e))
+    serde_json::from_value(env.state).map_err(|e| SaveError::BadShape { err: e.to_string() })
 }
 
 /// Later of two saves of the same game: higher revision wins, then later time, then device name
@@ -128,5 +161,71 @@ mod tests {
             saved_at: 50,
         };
         assert_eq!(newer(&a, &b), &b);
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct One(u32);
+    impl Saved for One {
+        const FORMAT: &'static str = "one";
+        const VERSION: u32 = 2;
+        fn revision(&self) -> u64 {
+            0
+        }
+        fn device(&self) -> &str {
+            ""
+        }
+        fn saved_at(&self) -> i64 {
+            0
+        }
+    }
+
+    #[test]
+    fn refusals_say_why() {
+        let good = encode(&One(7));
+        assert_eq!(decode::<One>(&good).unwrap().0, 7);
+        assert!(matches!(
+            decode::<One>("nope"),
+            Err(SaveError::Unreadable { .. })
+        ));
+        let swap = |from: &str, to: &str| good.replace(from, to);
+        assert_eq!(
+            decode::<One>(&swap("\"one\"", "\"two\"")).err(),
+            Some(SaveError::NotOurs)
+        );
+        assert_eq!(
+            decode::<One>(&swap("\"version\":2", "\"version\":3")).err(),
+            Some(SaveError::TooNew {
+                version: 3,
+                current: 2
+            })
+        );
+        assert_eq!(
+            decode::<One>(&swap("\"version\":2", "\"version\":1")).err(),
+            Some(SaveError::TooOld {
+                version: 1,
+                current: 2
+            })
+        );
+        assert_eq!(
+            decode::<One>(&swap("\"state\":7", "\"state\":8")).err(),
+            Some(SaveError::Checksum)
+        );
+        // 每种拒绝在引擎自带的文字表里都有一句。
+        for e in [
+            SaveError::Unreadable { err: String::new() },
+            SaveError::NotOurs,
+            SaveError::TooNew {
+                version: 0,
+                current: 0,
+            },
+            SaveError::TooOld {
+                version: 0,
+                current: 0,
+            },
+            SaveError::Checksum,
+            SaveError::BadShape { err: String::new() },
+        ] {
+            assert!(e.key().starts_with("err.save."));
+        }
     }
 }

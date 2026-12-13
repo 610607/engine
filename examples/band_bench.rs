@@ -4,7 +4,7 @@
 use engine::kernel::ratio::Ratio;
 use engine::kernel::rng::Rng;
 use engine::rules::band::{self, At, Bands, Line, Scale};
-use engine::rules::bus::{Cascade, Settle};
+use engine::rules::chain::{self, Cascade, Chained};
 use engine::rules::tags::{Bag, TagRules};
 use std::time::Instant;
 
@@ -29,6 +29,7 @@ struct G {
     banded: bool,
     sum: i64,
     crossed: u64,
+    c: Cascade<u32>,
 }
 
 impl G {
@@ -45,24 +46,27 @@ impl G {
     }
 }
 
-impl Settle<u32> for G {
-    fn handle(&mut self, c: &mut Cascade<u32>, e: u32) {
+impl Chained<u32> for G {
+    fn cascade(&mut self) -> &mut Cascade<u32> {
+        &mut self.c
+    }
+    fn handle(&mut self, e: u32) {
         let who = e as usize % self.v.len();
         for _ in 0..3 {
             let d = self.rng.range(-60, 50) as i64;
             self.write(who, d);
         }
         if self.rng.below(2) == 0 {
-            c.emit(self.rng.below(100));
+            let e = self.rng.below(100);
+            self.c.emit(e);
         }
         self.sum += self.v[who];
     }
-    fn settle(&mut self, c: &mut Cascade<u32>) {
+    fn settle(&mut self) {
         if !self.banded {
             return;
         }
         // 只数跨档，不发进连锁：两边办的事一样多，差的就是判档、换标签、查档的开销。
-        let _ = c;
         let mut n = 0;
         self.bands.settle(|_| n += 1);
         self.crossed += n;
@@ -87,14 +91,18 @@ fn run(banded: bool) -> (f64, u64, u32) {
         banded,
         sum: 0,
         crossed: 0,
+        c: Cascade::new(3),
     };
-    let mut c = Cascade::new(3);
     let n = 1_000_000;
     let t = Instant::now();
     for i in 0..n {
-        c.run_settled(i % 100, &mut g);
+        chain::emit(&mut g, i % 100);
     }
-    (t.elapsed().as_nanos() as f64 / n as f64, g.crossed, c.cut())
+    (
+        t.elapsed().as_nanos() as f64 / n as f64,
+        g.crossed,
+        g.c.cut(),
+    )
 }
 
 fn main() {
