@@ -1,9 +1,9 @@
-//! 实体和容器的通用读写（docs/design-v2-decouple.md“R8 记录”）。
+//! 实体和容器的通用读写。
 //!
 //! 引擎层的实体表（`kernel::entity::Store`）只管“谁在哪”，不判断能不能放。能不能放分两半：
 //! 这个容器**收不收**这种东西（容器的用途 `role` 是游戏给的数，收什么由游戏按定义的接口块说，
 //! 这里叫 `takes`），和这个位置**空不空**（看容器的形状，这里管）。放（[`place`]）和交换
-//! （[`swap`]）都先问 [`fits`]。这个游戏的 `takes` 在 `mech/query.rs`（`Cycle::fits`）。
+//! （[`swap`]）都先问 [`fits`]。
 
 use crate::kernel::entity::{Container, ContainerId, DefId, Entity, EntityId, Place, Shape, Store};
 
@@ -84,46 +84,6 @@ pub fn swap_first_pair(
     false
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::kernel::entity::ContainerId;
-
-    #[test]
-    fn failed_placements_preserve_occupancy_across_a_save() {
-        let mut store = Store::default();
-        let id = EntityId(7);
-        store.insert(Entity::new(id, "piece", ()));
-        let slots = store.open(None, 0, Shape::Slots(2));
-        let home = Place {
-            container: slots,
-            slot: Some(0),
-        };
-        store.place(id, home);
-
-        let missing = Place {
-            container: ContainerId(slots.0 + 1),
-            slot: Some(0),
-        };
-        assert!(!place(&mut store, id, missing, |_, _, _| true));
-        assert_eq!(store.get(id).unwrap().at, Some(home));
-        assert_eq!(store.in_slot(slots, 0), Some(id));
-
-        let rows = store.open(None, 0, Shape::Rows(0));
-        let no_row = Place {
-            container: rows,
-            slot: Some(0),
-        };
-        assert!(!fits(&store, id, no_row, |_, _, _| true));
-        store.remove(id);
-        assert!(!place(&mut store, id, home, |_, _, _| true));
-        assert_eq!(store.within(slots).len(), 0);
-        let loaded: Store<()> =
-            serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
-        assert_eq!(loaded.in_slot(slots, 0), store.in_slot(slots, 0));
-    }
-}
-
 /// 局面里放着（在某个容器里）至少一个实体的定义，按 `ids` 的顺序，同一个定义只算一次。
 pub fn placed<'s, 'i: 's, S: Clone>(
     store: &'s Store<S>,
@@ -183,4 +143,44 @@ pub fn down<S: Clone>(
         level = next;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::entity::ContainerId;
+
+    #[test]
+    fn failed_placements_preserve_occupancy_across_a_save() {
+        let mut store = Store::default();
+        let id = EntityId(7);
+        store.insert(Entity::new(id, "piece", ()));
+        let slots = store.open(None, 0, Shape::Slots(2));
+        let home = Place {
+            container: slots,
+            slot: Some(0),
+        };
+        store.place(id, home);
+
+        let missing = Place {
+            container: ContainerId(slots.0 + 1),
+            slot: Some(0),
+        };
+        assert!(!place(&mut store, id, missing, |_, _, _| true));
+        assert_eq!(store.get(id).unwrap().at, Some(home));
+        assert_eq!(store.in_slot(slots, 0), Some(id));
+
+        let rows = store.open(None, 0, Shape::Rows(0));
+        let no_row = Place {
+            container: rows,
+            slot: Some(0),
+        };
+        assert!(!fits(&store, id, no_row, |_, _, _| true));
+        store.remove(id);
+        assert!(!place(&mut store, id, home, |_, _, _| true));
+        assert_eq!(store.within(slots).len(), 0);
+        let loaded: Store<()> =
+            serde_json::from_str(&serde_json::to_string(&store).unwrap()).unwrap();
+        assert_eq!(loaded.in_slot(slots, 0), store.in_slot(slots, 0));
+    }
 }

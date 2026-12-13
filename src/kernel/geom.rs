@@ -1,5 +1,5 @@
 //! Board geometry: a rectangular grid of square tiles, 4-neighbour adjacency. The grid does not
-//! know its own size or where anything sits on it; the size is game data (`data::board`).
+//! know its own size or where anything sits on it; the size is game data.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,20 +39,6 @@ impl Grid {
         } else {
             None
         }
-    }
-
-    /// Chebyshev distance from `center`, in rings: 0 at `center`.
-    #[inline]
-    pub fn ring(self, center: Cell, i: Cell) -> i32 {
-        let (cx, cy) = self.xy(center);
-        let (x, y) = self.xy(i);
-        (x - cx).abs().max((y - cy).abs())
-    }
-
-    /// The largest ring any tile is at, seen from `center`.
-    pub fn max_ring(self, center: Cell) -> i32 {
-        let (cx, cy) = self.xy(center);
-        cx.max(self.w - 1 - cx).max(cy).max(self.h - 1 - cy)
     }
 
     pub fn neighbors(self, i: Cell) -> impl Iterator<Item = Cell> {
@@ -128,21 +114,6 @@ impl Grid {
             })
             .collect()
     }
-
-    /// Short human label like "E3" (column letter + row number), used in logs and UI.
-    pub fn label(self, i: Cell) -> String {
-        let (x, y) = self.xy(i);
-        format!("{}{}", Grid::col(x), y + 1)
-    }
-
-    /// The letter of column `x`: `A`–`Z`, then `a`–`z` for wider grids.
-    pub fn col(x: i32) -> char {
-        match x {
-            0..26 => (b'A' + x as u8) as char,
-            26..52 => (b'a' + (x - 26) as u8) as char,
-            _ => '?',
-        }
-    }
 }
 
 /// How a straight distance is counted.
@@ -182,11 +153,8 @@ mod tests {
     }
 
     #[test]
-    fn rings_and_neighbours() {
+    fn neighbours() {
         let c = G.idx(2, 1).unwrap();
-        assert_eq!(G.ring(c, c), 0);
-        assert_eq!(G.ring(c, 0), 2);
-        assert_eq!(G.max_ring(c), 2);
         assert_eq!(G.neighbors(0).count(), 2);
         assert_eq!(G.neighbors(c).count(), 4);
         assert!(G.adjacent(c, c + 1));
@@ -209,11 +177,5 @@ mod tests {
                 assert_eq!(l.len() as i32, g.dist(a, b, Metric::Chebyshev) + 1);
             }
         }
-    }
-
-    #[test]
-    fn labels() {
-        assert_eq!(G.label(0), "A1");
-        assert_eq!(G.label(G.idx(4, 2).unwrap()), "E3");
     }
 }

@@ -159,8 +159,7 @@ pub trait Claim: Copy + Eq {
 }
 
 /// 认为一句陈述 `what` 成立（`holds`）或不成立。`what` 是游戏的陈述（或它的编号）；认知和
-/// 真实情况分开记，可以不一样（认为乞丐是王子）。`about` 是它说的那件事（游戏的语法算的，
-/// `data::grammar::claim::Grammar::about`）：说同一件事的两条互相顶替（“乙是王子”和“乙是
+/// 真实情况分开记，可以不一样（认为乞丐是王子）。`about` 是它说的那件事（游戏算的）：说同一件事的两条互相顶替（“乙是王子”和“乙是
 /// 乞丐”）。
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Said<S> {

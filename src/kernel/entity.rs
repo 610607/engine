@@ -1,4 +1,4 @@
-//! 实体：编号、定义、品质、标签、位置和状态（docs/design-v2-refactor.md，“目标类型”）。
+//! 实体：编号、定义、品质、标签、位置和状态。
 //! 引擎层只管“谁是谁、在哪”，不认识任何游戏内容：定义 id 是一个不透明的字符串，状态的类型
 //! 由机制层给，实体表按编号排好。
 
@@ -165,7 +165,7 @@ pub struct Store<S: Clone> {
 }
 
 /// Numbers are grouped in bands of `1 << BAND_BITS`; `HIGH` starts one, and a game numbers its own
-/// kinds of thing from the others (this game: `mech::query::TILE_BASE` and its neighbours).
+/// kinds of thing from the others.
 const BAND_BITS: u32 = 28;
 const BANDS: usize = 1 << (32 - BAND_BITS);
 

@@ -115,7 +115,7 @@ mod tests {
 
     #[test]
     fn matches_tower_js() {
-        // prototypes/dungeon-tower/web/engine.js 的 splitmix64 照抄这个算法（#653），这几个数两边要一样。
+        // tower 的存档和对照轨迹靠这几个数，算法变了它们会跟着变。
         let mut r = Rng::new(7);
         assert_eq!(r.next_u64(), 0xec77_9c36_93f8_8501);
         assert_eq!(r.next_u64(), 0xfed9_eeb4_936d_e39d);

@@ -1,4 +1,4 @@
-//! 事件总线（docs/design-v2-decouple.md“第二阶段”R4，“R4 记录”；R8 起在规则层）。
+//! 事件总线。
 //!
 //! 游戏在事情发生的地方发事件（`data::grammar::Event`）；这里管“谁在听、按什么顺序”：
 //!
@@ -11,8 +11,6 @@
 //! - **计数**（[`count`]）：条件式里有人数它（`{"count": …}`）的事件，这一轮发生了几次。
 //! - **连锁**（[`Cascade`]）：引出的事先进先出排队，一层层往下，超过上限截断并记数；可以带查档点
 //!   （[`Cascade::run_settled`]）：每办完一件事查一次档，跨档的事深一层（`rules::band`）。
-//!
-//! 这个游戏的地图上的分发在 `mech/bus.rs`，战斗里的在 `battle/listen.rs`。
 
 use crate::data::grammar::{Hears, Kind};
 use std::collections::BTreeMap;
