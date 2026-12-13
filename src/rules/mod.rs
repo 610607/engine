@@ -1,9 +1,9 @@
-//! 规则层（docs/design-v2-decouple.md“第二阶段”，“R8 记录”）：不认识任何一个游戏的规则件。
+//! 规则层：不认识任何一个游戏的规则件。
 //!
 //! 换一个游戏时，引擎层、数据层的通用部分（`data::grammar`）和这一层原样用，重写的只有内容、
 //! 游戏层（`mech`）和客户端。这一层只许用本地化层、引擎层和 `data::grammar`
 //! （`tests/layers.rs` 拦），不许出现这个游戏的内容 id、资源、属性、标签名和游戏层的类型。
-//! `engine/tests/minigame.rs` 是用它搭的另一个小游戏。
+//! `tests/minigame.rs` 是用它搭的另一个小游戏。
 //!
 //! 数值和标签互相影响时谁先谁后（写时换标签、办完一件事再报跨档、读一律读现在、两种连锁的分工）
 //! 见 `docs/timing.md`，`tests/duel.rs` 是例子。
@@ -46,7 +46,6 @@ pub mod lasts;
 pub mod lore;
 pub mod lots;
 pub mod place;
-pub mod queue;
 pub mod ratio;
 pub mod react;
 pub mod reveal;

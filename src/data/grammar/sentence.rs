@@ -5,7 +5,7 @@
 //! 每一段的类型实现 [`Part`]：不写时是什么（`absent`，`None` 就是必须写）、写出来时能不能省
 //! （`blank`）。用不到的段给 `()`（不写、不出现）。认不出的段名是错（写错字不会被悄悄丢掉）。
 //!
-//! 这个游戏的句式是 `data::sentence::Sentence`（五段都用）；`engine/tests/minigame.rs` 的菜地只用
+//! `tests/minigame.rs` 的菜地只用
 //! 时机、条件、做什么三段。
 
 use serde::de::{self, Deserializer, MapAccess, Visitor};

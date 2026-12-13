@@ -1,16 +1,14 @@
-//! 数据层的通用部分（docs/design-v2-decouple.md“R8 记录”）：句式的格式，不认识任何一个游戏。
+//! 数据层的通用部分：句式的格式，不认识任何一个游戏。
 //!
 //! 一个游戏用它要先给出自己的**词汇**（[`Vocab`]）：量的清单、事件种类、“对谁读”、标签、
 //! “眼前这件事”怎么写、在哪里读，以及参数的规矩。通常都是它自己的枚举（`match` 没有兜底，漏写
-//! 读法或执行函数编译不过）。这个游戏的词汇是 `data::vocab::Game`；`engine/tests/minigame.rs`
-//! 是另一个游戏的。
+//! 读法或执行函数编译不过）。`tests/minigame.rs` 里有一份。
 //!
 //! 这里只有格式：条件式（[`cond`]）、事件（[`event`]）、动词登记表的格式（[`verb`]）、读写足迹
-//! （[`footprint`]）、反应表两边的标签怎么碰上（[`meet`]）、句式的壳（[`sentence`]：时机、条件、对谁、做什么、代价五段）、阵营关系表（[`sides`]）、陈述和它的语法（[`claim`]：见闻说的话）、数量的固定写法（[`amount`]）。分发、读条件、执行动词、定时、容器的读写在规则层（`rules`）。这个目录
+//! （[`footprint`]）、反应表两边的标签怎么碰上（[`meet`]）、句式的壳（[`sentence`]：时机、条件、对谁、做什么、代价五段）、阵营关系表（[`sides`]）、数量的固定写法（[`amount`]）。分发、读条件、执行动词、定时、容器的读写在规则层（`rules`）。这个目录
 //! 只许用本地化层、引擎层和自己（`tests/layers.rs` 拦）。
 
 pub mod amount;
-pub mod claim;
 pub mod cond;
 pub mod event;
 pub mod footprint;
@@ -29,7 +27,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::fmt::Debug;
 
-/// 一个游戏的词汇。实现它的通常是一个空结构体（这个游戏是 `data::vocab::Game`）。
+/// 一个游戏的词汇。实现它的通常是一个空结构体。
 pub trait Vocab: Copy + Debug + PartialEq + 'static {
     /// 量的名字（条件式的 `read`、事件里“和哪个量有关”）。
     type Qty: Copy + Eq + Debug + Serialize + DeserializeOwned;

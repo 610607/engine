@@ -4,7 +4,7 @@
 //!
 //! 这里只管“谁睡着、几点睡的、摘要是什么”，和“每隔多久一次的事，睡着期间错过几次”的算法
 //! （`rules::sched::missed`）。摘要长什么样、怎么补，是游戏的。游戏要保证：睡下再醒来、中间什么都没发生，
-//! 局面和没睡过一样（`engine/tests/npc_town.rs` 钉住）。
+//! 局面和没睡过一样（`tests/npc_town.rs` 钉住）。
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
