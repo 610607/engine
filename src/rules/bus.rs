@@ -9,6 +9,7 @@
 //!   顺序、每个听众按自己表里的先后，问游戏“这个听众这会儿听不听”“这条的条件成立没有”，成立的
 //!   交回去由发事件的地方执行。
 //! - **计数**（[`count`]）：条件式里有人数它（`{"count": …}`）的事件，这一轮发生了几次。
+//! - **连锁**（[`Cascade`]）：引出的事先进先出排队，一层层往下，超过上限截断并记数。
 //!
 //! 这个游戏的地图上的分发在 `mech/bus.rs`，战斗里的在 `battle/listen.rs`。
 
@@ -192,5 +193,145 @@ pub type Counts<K> = BTreeMap<K, u32>;
 pub fn count<K: Kind>(done: &mut Counts<K>, counted: bool, k: K) {
     if counted {
         *done.entry(k).or_insert(0) += 1;
+    }
+}
+
+/// 连锁：一件事引出的事排在后面先进先出地办，引出的比引它的深一层；超过上限的不再引出，记一笔截断。
+///
+/// 用法：游戏在事情发生的地方 [`emit`](Cascade::emit)；不在办事的时候（[`busy`](Cascade::busy) 为假），
+/// 接着 `while let Some(e) = c.next() { 办 e（办的时候可以再 emit） }`，办完 [`done`](Cascade::done)。
+/// 顶层发的事是第 1 层；办第 `d` 层时发的事是第 `d + 1` 层；层数超过 `cap` 的丢掉。
+/// 不存在局面里：办完一串就空了，截断数由游戏自己记。
+#[derive(Clone, Debug, Default)]
+pub struct Cascade<E> {
+    queue: std::collections::VecDeque<(E, u32)>,
+    /// 正在办的那件的层数（0：没在办）。
+    depth: u32,
+    cap: u32,
+    cut: u32,
+}
+
+impl<E> Cascade<E> {
+    /// 层数上限 `cap`（1：只办顶层发的事，不引出任何事）。
+    pub fn new(cap: u32) -> Cascade<E> {
+        Cascade {
+            queue: std::collections::VecDeque::new(),
+            depth: 0,
+            cap,
+            cut: 0,
+        }
+    }
+
+    /// 改上限（比如天赋加了连锁层数），下一件 emit 起生效。
+    pub fn set_cap(&mut self, cap: u32) {
+        self.cap = cap;
+    }
+
+    pub fn cap(&self) -> u32 {
+        self.cap
+    }
+
+    /// 发一件事。排上了返回它的层数；超过上限返回 None，截断数加一。
+    pub fn emit(&mut self, e: E) -> Option<u32> {
+        let d = self.depth + 1;
+        if d > self.cap {
+            self.cut += 1;
+            return None;
+        }
+        self.queue.push_back((e, d));
+        Some(d)
+    }
+
+    /// 取下一件来办，从这时起“正在办”的层数是它的。
+    pub fn next(&mut self) -> Option<E> {
+        let (e, d) = self.queue.pop_front()?;
+        self.depth = d;
+        Some(e)
+    }
+
+    /// 正在办一串（取出过一件，还没 [`done`](Cascade::done)）。
+    pub fn busy(&self) -> bool {
+        self.depth > 0
+    }
+
+    /// 正在办的那件的层数，0 是没在办。
+    pub fn depth(&self) -> u32 {
+        self.depth
+    }
+
+    /// 一串办完：层数归零，没办的扔掉。
+    pub fn done(&mut self) {
+        self.depth = 0;
+        self.queue.clear();
+    }
+
+    /// 到现在一共截断了几件。
+    pub fn cut(&self) -> u32 {
+        self.cut
+    }
+
+    /// 发一件事，没在办就连着把整串办完：`handle` 办一件，办的时候可以往同一个连锁里再发。
+    /// 已经在办（`handle` 里又调了它）时只排队。返回这件排上没有。
+    pub fn run(&mut self, e: E, mut handle: impl FnMut(&mut Cascade<E>, E)) -> bool {
+        let ok = self.emit(e).is_some();
+        if self.busy() {
+            return ok;
+        }
+        while let Some(x) = self.next() {
+            handle(self, x);
+        }
+        self.done();
+        ok
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cascade;
+
+    /// 事件 n 引出 2n 和 2n+1（n < 8 时）：办的顺序一层层，第 3 层以下截断。
+    #[test]
+    fn cascade_goes_level_by_level_and_cuts_past_the_cap() {
+        let mut c = Cascade::new(3);
+        let mut seen = Vec::new();
+        assert!(c.run(1u32, |c, n| {
+            seen.push((n, c.depth()));
+            if n < 8 {
+                c.emit(2 * n);
+                c.emit(2 * n + 1);
+            }
+        }));
+        assert_eq!(
+            seen,
+            [(1, 1), (2, 2), (3, 2), (4, 3), (5, 3), (6, 3), (7, 3)]
+        );
+        assert_eq!(c.cut(), 8);
+        assert!(!c.busy());
+        assert_eq!(c.depth(), 0);
+    }
+
+    #[test]
+    fn emitting_while_busy_only_queues() {
+        let mut c = Cascade::new(2);
+        let mut seen = Vec::new();
+        c.run(0u32, |c, n| {
+            seen.push(n);
+            if n == 0 {
+                // 办事时又从“顶层入口”发：只排队，不重入。
+                assert!(c.run(1, |_, _| panic!("re-entered")));
+            }
+        });
+        assert_eq!(seen, [0, 1]);
+    }
+
+    #[test]
+    fn cap_one_never_chains() {
+        let mut c = Cascade::new(1);
+        let mut n = 0;
+        c.run((), |c, ()| {
+            n += 1;
+            assert_eq!(c.emit(()), None);
+        });
+        assert_eq!((n, c.cut()), (1, 1));
     }
 }

@@ -12,6 +12,7 @@
 //!   阵营、角色（看见、碰面、挑事）。
 //! - 存续：去掉的正好是条件不成立的，跟着宿主的随宿主一起去掉。
 //! - 翻面：盖着又不认得的只露盖面；认得的盖牌和朝上的一样；看得出的是原来的子序列。
+//! - 连锁：办的顺序就是按层广度优先；超过上限的正好是被截断的那些。
 
 use idle_engine::kernel::cols::Row;
 use idle_engine::kernel::geom::Cell;
@@ -19,6 +20,7 @@ use idle_engine::kernel::geom::{Grid, Metric};
 use idle_engine::kernel::rng::Rng;
 use idle_engine::rules::actor::{self, Cast, Life};
 use idle_engine::rules::agenda::Commit;
+use idle_engine::rules::bus::Cascade;
 use idle_engine::rules::contest::{Chain, Limit, Links, Points, Pools, Refill, Resolve};
 use idle_engine::rules::lasts::{self, Lasts};
 use idle_engine::rules::reveal::{self, Face, Sight};
@@ -840,5 +842,47 @@ fn a_chain_resolves_every_link_once_in_the_chosen_order() {
             }
             assert!(quiet >= sides);
         }
+    }
+}
+
+#[test]
+fn cascade_is_breadth_first_and_cuts_exactly_past_the_cap() {
+    let mut rng = Rng::new(11);
+    for _ in 0..200 {
+        // 随机的一棵“谁引出谁”：事件 i 引出 kids[i] 里的那些（编号都比 i 大）。
+        let n = 1 + rng.below(40) as usize;
+        let kids: Vec<Vec<usize>> = (0..n)
+            .map(|i| (i + 1..n).filter(|_| rng.chance_bp(1500)).collect())
+            .collect();
+        let cap = 1 + rng.below(5);
+        // 笨办法：一层层展开，留下层数不超过上限的，数被截掉的。
+        let mut want = Vec::new();
+        let mut want_cut = 0;
+        let mut level = vec![0usize];
+        for d in 1.. {
+            if level.is_empty() {
+                break;
+            }
+            let mut next = Vec::new();
+            for &e in &level {
+                if d > cap {
+                    want_cut += 1;
+                    continue;
+                }
+                want.push((e, d));
+                next.extend(kids[e].iter().copied());
+            }
+            level = next;
+        }
+        let mut c = Cascade::new(cap);
+        let mut got = Vec::new();
+        c.run(0usize, |c, e| {
+            got.push((e, c.depth()));
+            for &k in &kids[e] {
+                c.emit(k);
+            }
+        });
+        assert_eq!(got, want);
+        assert_eq!(c.cut(), want_cut);
     }
 }
