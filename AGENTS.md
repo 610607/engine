@@ -15,7 +15,8 @@
 - 这里全是固定区：新零件带测试（`tests/rules_parts.rs` 放规则零件的性质测试），并且在一个不是提需求的那个游戏的小测试里用一次（`tests/minigame.rs` 这类），证明它不认识那个游戏。
 - 游戏按版本（git tag）用引擎。改了对外的接口或算出来的结果，合并后打新版本号，并在合并请求里写明游戏那边要跟着改什么。结果变了的（随机、取整、顺序）要写清楚，用它的游戏靠逐字节对照认变化。
 - 提交说明和文档用中文，说清做了什么、为什么。
-- 开合并请求前跑 `cargo fmt --check` 和 `cargo test --profile fast`，结果贴进合并请求。
+- 开合并请求前跑 `cargo fmt --check`、`cargo test --profile fast` 和 `cargo test --profile fast --no-default-features`（只编核心），结果贴进合并请求。
+- 引擎按包编（`Cargo.toml` 的 `[features]`，说明在 README）：新零件只用核心就能写的放核心，否则放进它依赖的包，包之间能不依赖就不依赖。
 
 ## 用它的游戏
 

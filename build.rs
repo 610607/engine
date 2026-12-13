@@ -11,6 +11,10 @@ use std::{env, fs};
 const DEFAULT: &str = "zh-CN";
 
 fn main() {
+    // 没开文字包就不编文字表。
+    if env::var_os("CARGO_FEATURE_TEXT").is_none() {
+        return;
+    }
     let here = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut files: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
 

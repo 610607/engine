@@ -167,6 +167,7 @@ impl Zones {
     }
 }
 
+#[cfg(feature = "actor")]
 impl crate::rules::actor::Stand for Zones {
     fn push(&mut self, row: Row) {
         assert_eq!(Zones::push(self), row, "the cast's columns are out of step");

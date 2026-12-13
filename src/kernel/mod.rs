@@ -4,10 +4,13 @@
 //! clock through [`clock::Timeline`], into the save envelope through [`save::Saved`] and keeps its
 //! entities in [`entity::Store`] with a state type of its own.
 
+#[cfg(feature = "store")]
 pub mod clock;
 pub mod cols;
+#[cfg(feature = "store")]
 pub mod entity;
 pub mod hash;
 pub mod ratio;
 pub mod rng;
+#[cfg(feature = "store")]
 pub mod save;

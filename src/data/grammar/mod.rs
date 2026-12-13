@@ -11,15 +11,20 @@
 pub mod amount;
 pub mod cond;
 pub mod event;
+#[cfg(feature = "sentence")]
 pub mod footprint;
 pub mod meet;
+#[cfg(feature = "sentence")]
 pub mod sentence;
 pub mod sides;
+#[cfg(feature = "sentence")]
 pub mod verb;
 
 pub use cond::{Cmp, Condition, Counted, Leaf, Reading, Rhs};
 pub use event::{Event, Hears, Kind};
+#[cfg(feature = "sentence")]
 pub use footprint::{Footprint, Overlap, Touches};
+#[cfg(feature = "sentence")]
 pub use verb::{Verb, VerbSpec};
 
 use serde::de::DeserializeOwned;
