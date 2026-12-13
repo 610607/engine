@@ -12,6 +12,7 @@
 //!
 //! 游戏给出自己的词汇（实现 `data::grammar::Vocab`、`Kind`、`Verb`），`tests/minigame.rs` 是一个例子。
 
+#[cfg(feature = "text")]
 pub mod l10n;
 
 pub mod kernel;

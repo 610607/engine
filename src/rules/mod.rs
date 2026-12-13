@@ -36,27 +36,38 @@
 //! | [`reveal`] | 翻面：盖着的只看得出盖面上的标签，朝上的暗标签要知道来历才看得出（盖牌、没鉴定的道具、伪装、暗藏的通缉）；知不知道由游戏答 |
 //! | [`lots`] | 占地：方格图上的多格建筑，放不放得下、谁挨着谁、谁在谁的范围里（直线或走路）、门 |
 
+#[cfg(feature = "actor")]
 pub mod actor;
+#[cfg(feature = "actor")]
 pub mod agenda;
 pub mod amount;
 pub mod band;
 pub mod bus;
 pub mod chain;
 pub mod cond;
+#[cfg(feature = "turns")]
 pub mod contest;
+#[cfg(feature = "actor")]
 pub mod dormant;
 pub mod lasts;
+#[cfg(feature = "actor")]
 pub mod lore;
+#[cfg(feature = "space")]
 pub mod lots;
+#[cfg(feature = "store")]
 pub mod place;
 pub mod ratio;
 pub mod react;
 pub mod reveal;
 pub mod sched;
 pub mod sides;
+#[cfg(feature = "space")]
 pub mod space;
 pub mod tags;
+#[cfg(feature = "turns")]
 pub mod turns;
 pub mod uses;
+#[cfg(feature = "sentence")]
 pub mod verb;
+#[cfg(feature = "space")]
 pub mod walk;

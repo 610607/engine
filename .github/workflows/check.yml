@@ -11,3 +11,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --check
       - run: cargo test --profile fast
+      # 只编核心，再每个包单独开一遍：包之间不许偷偷依赖。
+      - run: cargo test --profile fast --no-default-features
+      - run: |
+          for f in text store sentence space actor turns; do
+            cargo check --profile fast --no-default-features --features "$f" --all-targets
+          done

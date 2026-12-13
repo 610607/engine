@@ -1,9 +1,26 @@
 [package]
 name = "engine"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "不认识任何一个游戏的引擎：本地化、引擎层、句式的格式、规则层。"
 publish = false
+
+# 可选包。不开任何一个只编核心：随机、比例、列、标签袋、档位、连锁、次数账、定时、条件式和数量、
+# 事件分发、反应表的读法、阵营。游戏只要核心就写 `default-features = false`，再点名要的包。
+[features]
+default = ["text", "store", "sentence", "space", "actor", "turns"]
+# 文字表（l10n、`t!`）。
+text = []
+# 实体表和容器、存档信封、离散事件时钟。
+store = []
+# 句式的壳、动词登记表、读写足迹。
+sentence = []
+# 方格、找路、视线、形状、站位、占地、移动（站位沿容器链找主人，所以带上 store）。
+space = ["store"]
+# 角色：见闻、承诺和优先表、看见/碰面/挑事、睡下醒来。
+actor = []
+# 回合骨架、点数、响应栈。
+turns = []
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -23,3 +40,35 @@ panic = "unwind"
 
 [profile.fast.package."*"]
 opt-level = 2
+
+[[test]]
+name = "bridge_letter"
+required-features = ["actor", "space", "turns"]
+
+[[test]]
+name = "duel"
+required-features = ["turns"]
+
+[[test]]
+name = "market"
+required-features = ["turns"]
+
+[[test]]
+name = "minigame"
+required-features = ["store", "sentence"]
+
+[[test]]
+name = "npc_town"
+required-features = ["actor", "space"]
+
+[[test]]
+name = "plots"
+required-features = ["space"]
+
+[[test]]
+name = "rules_parts"
+required-features = ["actor", "space", "turns"]
+
+[[test]]
+name = "tactics"
+required-features = ["space", "turns"]
