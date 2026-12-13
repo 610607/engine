@@ -26,10 +26,8 @@
 //! - 读秒：接着数时，随便怎么切推进的步子，到的次数都是“过了几个间隔”；从头数不会比接着数到得多。
 
 use engine::kernel::cols::Row;
-use engine::kernel::geom::Cell;
-use engine::kernel::geom::{Grid, Metric};
 use engine::kernel::rng::Rng;
-use engine::rules::actor::{self, Cast, Life};
+use engine::rules::actor::{self, Cast, Life, Stand};
 use engine::rules::agenda::Commit;
 use engine::rules::band::{self, At, Bands, Crossed, Line, Scale};
 use engine::rules::chain::{self, Cascade, Chained};
@@ -40,6 +38,8 @@ use engine::rules::reveal::{self, Face, Sight};
 use engine::rules::sched::{self, Countdown, Schedule};
 use engine::rules::sides::{self, Aim, Crowd as _, Join, Relation, Seen, Stance};
 use engine::rules::space::floor::{Floor, Steps};
+use engine::rules::space::grid::Cell;
+use engine::rules::space::grid::{Grid, Metric};
 use engine::rules::space::shape::{self, Area};
 use engine::rules::space::sight::{self, Opaque};
 use engine::rules::space::zones::Zones;
@@ -482,19 +482,20 @@ fn stance_reads_both_ways_and_joins_always_hits_back() {
 }
 
 /// 一群人：碰面就把知道的都说出去；知道得最多的（三件以上）去报信。
-struct Crowd {
-    cast: Cast<u8, u8, u8>,
+struct Crowd<P> {
+    cast: Cast<u8, u8, u8, P>,
     noted: Vec<(Row, u8, Option<Row>)>,
 }
 
-impl Life for Crowd {
+impl<P: Stand> Life for Crowd<P> {
     type Fact = u8;
     type Act = u8;
     type Target = u8;
-    fn cast(&self) -> &Cast<u8, u8, u8> {
+    type Place = P;
+    fn cast(&self) -> &Cast<u8, u8, u8, P> {
         &self.cast
     }
-    fn cast_mut(&mut self) -> &mut Cast<u8, u8, u8> {
+    fn cast_mut(&mut self) -> &mut Cast<u8, u8, u8, P> {
         &mut self.cast
     }
     fn tells(&self, _from: Row, _to: Row, fact: u8) -> bool {
@@ -519,10 +520,16 @@ fn actors_tell_what_they_know_and_take_up_by_urgency() {
     let mut rng = Rng::new(83);
     let g = Grid { w: 6, h: 6 };
     let mut w = Crowd {
-        cast: Cast::new(g, 3, 64),
+        cast: Cast::new(Zones::new(g, 3), 64),
         noted: Vec::new(),
     };
-    let rows: Vec<Row> = (0..8).map(|i| w.cast.push(Some(i * 4))).collect();
+    let rows: Vec<Row> = (0..8)
+        .map(|i| {
+            let r = w.cast.push();
+            w.cast.place.put(r, Some(i * 4));
+            r
+        })
+        .collect();
     for t in 0..120i64 {
         let a = rows[rng.below(8) as usize];
         if rng.below(3) == 0 {
@@ -640,22 +647,22 @@ fn actors_without_a_map_hear_and_choose_the_same() {
     let mut rng = Rng::new(97);
     let g = Grid { w: 6, h: 6 };
     let mut placed = Crowd {
-        cast: Cast::new(g, 3, 64),
+        cast: Cast::new(Zones::new(g, 3), 64),
         noted: Vec::new(),
     };
     let mut bare = Crowd {
-        cast: Cast::unplaced(64),
+        cast: Cast::new((), 64),
         noted: Vec::new(),
     };
     let rows: Vec<Row> = (0..6)
         .map(|i| {
-            let r = placed.cast.push(Some(i * 5));
-            assert_eq!(bare.cast.push(None), r);
+            let r = placed.cast.push();
+            placed.cast.place.put(r, Some(i * 5));
+            assert_eq!(bare.cast.push(), r);
             r
         })
         .collect();
     assert_eq!(bare.cast.len(), rows.len());
-    assert!(bare.cast.near(0, 9).is_empty() && bare.cast.at(rows[0]).is_none());
     for t in 0..80i64 {
         let a = rows[rng.below(6) as usize];
         let b = rows[rng.below(6) as usize];

@@ -19,14 +19,15 @@
 //! 和没睡过逐字节相同。
 
 use engine::kernel::cols::{Col, Row};
-use engine::kernel::geom::Cell;
-use engine::kernel::geom::Grid;
 use engine::kernel::rng::Rng;
 use engine::rules::actor::{self, Cast, Life};
 use engine::rules::agenda::{self, Commit, Urgent};
 use engine::rules::dormant::Dormant;
 use engine::rules::react::scene;
 use engine::rules::sched::{self, Schedule};
+use engine::rules::space::grid::Cell;
+use engine::rules::space::grid::Grid;
+use engine::rules::space::zones::Zones;
 use std::time::{Duration, Instant};
 
 const SIDE: i32 = 8;
@@ -82,7 +83,7 @@ struct World {
     district: Col<u32>,
     /// 承诺的代数（换一次加一）。
     gen: Col<u32>,
-    cast: Cast<u32, Act, u32>,
+    cast: Cast<u32, Act, u32, Zones>,
     sched: Schedule<Job>,
     rng: Rng,
     /// 每个街区第几件事（事实的编号 = 街区 × 1000 + 第几件）。
@@ -114,7 +115,7 @@ impl World {
             tags: Col::default(),
             district: Col::default(),
             gen: Col::default(),
-            cast: Cast::new(grid, SIDE, 16),
+            cast: Cast::new(Zones::new(grid, SIDE), 16),
             sched: Schedule::default(),
             rng: Rng::new(seed),
             incidents: vec![0; districts as usize],
@@ -138,7 +139,8 @@ impl World {
                     let x = d as i32 * SIDE + w.rng.below(SIDE as u32) as i32;
                     grid.idx(x, w.rng.below(SIDE as u32) as i32).unwrap()
                 };
-                assert_eq!(w.cast.push(Some(cell)), r);
+                assert_eq!(w.cast.push(), r);
+                w.cast.place.put(r, Some(cell));
             }
         }
         for d in 0..active {
@@ -171,9 +173,9 @@ impl World {
             .first()
             .map(|&(at, seq, _)| (at, seq));
         let rows: Vec<Row> = self.rows(d).collect();
-        let cells = rows.iter().map(|&r| self.cast.at(r)).collect();
+        let cells = rows.iter().map(|&r| self.cast.place.at(r)).collect();
         for r in rows {
-            self.cast.put(r, None);
+            self.cast.place.put(r, None);
         }
         let ok = self.dorm.sleep(d, t, Snooze { cells, next }).is_ok();
         assert!(ok);
@@ -187,7 +189,7 @@ impl World {
         };
         let rows: Vec<Row> = self.rows(d).collect();
         for (r, c) in rows.into_iter().zip(nap.summary.cells) {
-            self.cast.put(r, c);
+            self.cast.place.put(r, c);
         }
         if let Some((at, seq)) = nap.summary.next {
             let (n, next) = sched::missed(at, EVERY, t);
@@ -238,7 +240,7 @@ impl World {
             .unwrap();
         self.incidents[d as usize] += 1;
         let fact = d * 1000 + self.incidents[d as usize] % 1000;
-        let seen = self.cast.near(cell, RADIUS);
+        let seen = self.cast.place.near(cell, RADIUS);
         self.spent.see += t0.elapsed();
         let t1 = Instant::now();
         let new: Vec<Row> = seen
@@ -260,7 +262,7 @@ impl World {
             return;
         };
         let t0 = Instant::now();
-        let here = self.cast.at(who).unwrap();
+        let here = self.cast.place.at(who).unwrap();
         let goal = self.gate(c.target);
         let (x, y) = self.grid.xy(here);
         let (gx, gy) = self.grid.xy(goal);
@@ -270,7 +272,7 @@ impl World {
             self.grid.idx(x, y + (gy - y).signum())
         }
         .unwrap();
-        self.cast.put(who, Some(next));
+        self.cast.place.put(who, Some(next));
         self.spent.walk += t0.elapsed();
         if next == goal {
             // 到了守卫身边：把见闻告诉他，做完。
@@ -283,7 +285,7 @@ impl World {
         }
         // 同一格的人交换见闻。
         let t1 = Instant::now();
-        let met: Vec<Row> = self.cast.near(next, 0);
+        let met: Vec<Row> = self.cast.place.near(next, 0);
         let mut woke = Vec::new();
         for o in met {
             if o != who {
@@ -306,12 +308,13 @@ impl Life for World {
     type Fact = u32;
     type Act = Act;
     type Target = u32;
+    type Place = Zones;
 
-    fn cast(&self) -> &Cast<u32, Act, u32> {
+    fn cast(&self) -> &Cast<u32, Act, u32, Zones> {
         &self.cast
     }
 
-    fn cast_mut(&mut self) -> &mut Cast<u32, Act, u32> {
+    fn cast_mut(&mut self) -> &mut Cast<u32, Act, u32, Zones> {
         &mut self.cast
     }
 
@@ -380,7 +383,7 @@ fn snapshot(w: &World) -> impl PartialEq + std::fmt::Debug {
             w.sched.entries(),
         ),
         (
-            w.cast.zones.clone(),
+            w.cast.place.clone(),
             w.cast.lore.clone(),
             w.cast.agenda.clone(),
             w.gen.clone(),
@@ -459,7 +462,7 @@ fn the_same_seed_plays_the_same() {
         (
             w.wakes,
             w.sched.issued(),
-            w.cast.zones.clone(),
+            w.cast.place.clone(),
             w.cast.lore.clone(),
             w.cast.agenda.clone(),
         )

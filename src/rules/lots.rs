@@ -13,7 +13,7 @@
 //! 具体加多少、什么挨着什么算数，是游戏的内容；这里只回答几何。结果都按编号排好，同一张图
 //! 永远给出同一个答案。
 
-use crate::kernel::geom::{Cell, Grid};
+use crate::rules::space::grid::{Cell, Grid};
 use crate::rules::space::{self, Graph};
 
 /// 一块地：左上角 `at`、边长 `size` 格的正方形；`door` 是外面一圈里的一格（游戏要入口时给）。
@@ -25,7 +25,7 @@ pub struct Lot {
 }
 
 /// 量直线距离的办法（在引擎层，几何的一部分）。
-pub use crate::kernel::geom::Metric;
+pub use crate::rules::space::grid::Metric;
 
 /// 放不下的原因。
 #[derive(Clone, Debug, PartialEq, Eq)]

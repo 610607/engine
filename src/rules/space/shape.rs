@@ -4,7 +4,7 @@
 //! 每种形状从“出手的格子”量起，要方向的（直线、扇形）朝着“瞄的那一格”。结果按格子编号排，
 //! 不含出手的格子本身（打自己另说）。
 
-use crate::kernel::geom::{Cell, Grid, Metric};
+use crate::rules::space::grid::{Cell, Grid, Metric};
 use serde::{Deserialize, Serialize};
 
 /// 一种范围。

@@ -9,7 +9,7 @@
 //! 这里给的是：
 //!
 //! - [`Cast`]：一张按列存的角色表，三列行号对齐（站位、见闻、承诺），加一个人三列一起加；
-//!   站位可选（[`Cast::unplaced`]：没有图的游戏不带）。
+//!   站位那一列由游戏给（[`Stand`]：方格图上是 `space::zones::Zones`，没有图的游戏是 `()`）。
 //! - [`Life`]：游戏实现的几件事——这件事往不往外说、新知道一件事时记什么（日志、因果）、优先表
 //!   怎么挑、接下一件事时做什么。
 //! - 圈上的三步：[`see`]（看见一件事，新的就叫醒他）、[`meet`]（两人碰面互相说，返回被叫醒的）、
@@ -20,34 +20,35 @@
 //! - 参战条件（`rules::sides::joins`）在游戏的优先表里当一行用：“眼下该打”成立就接下“打”。
 
 use crate::kernel::cols::Row;
-use crate::kernel::geom::{Cell, Grid};
 use crate::rules::agenda::{Agenda, Commit};
 use crate::rules::lore::{Claim, Heard, How, Lore, Revised};
-use crate::rules::space::zones::Zones;
 use serde::{Deserialize, Serialize};
 
-/// 角色表：站位、见闻、承诺三列，行号对齐。站位可选：没有图的游戏（卡牌、纯文字）不带站位，
-/// 谁在哪由游戏自己的容器管，碰面也由游戏决定。
+/// 站位那一列：谁在哪由游戏挑的零件管（方格图上用 `rules::space::zones::Zones`），这里只要它和
+/// 另外两列行号对齐。没有图的游戏（卡牌、纯文字）用 `()`。
+pub trait Stand {
+    /// 加一行，行号应当是 `row`。
+    fn push(&mut self, row: Row);
+}
+
+impl Stand for () {
+    fn push(&mut self, _: Row) {}
+}
+
+/// 角色表：站位、见闻、承诺三列，行号对齐。站位 `P` 由游戏给（[`Stand`]），读写直接用它自己的
+/// 方法（`cast.place.at(..)`）。
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Cast<F, A, W> {
-    pub zones: Option<Zones>,
+pub struct Cast<F, A, W, P = ()> {
+    pub place: P,
     pub lore: Lore<F>,
     pub agenda: Agenda<A, W>,
 }
 
-impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
-    /// 一张 `grid` 的图，附近有谁按边长 `side` 分区查，每人最多记 `cap` 条见闻。
-    pub fn new(grid: Grid, side: i32, cap: usize) -> Self {
+impl<F: Copy + Eq, A: Copy, W: Copy, P: Stand> Cast<F, A, W, P> {
+    /// 站位用 `place`，每人最多记 `cap` 条见闻。
+    pub fn new(place: P, cap: usize) -> Self {
         Cast {
-            zones: Some(Zones::new(grid, side)),
-            ..Cast::unplaced(cap)
-        }
-    }
-
-    /// 不带站位的角色表（没有图），每人最多记 `cap` 条见闻。
-    pub fn unplaced(cap: usize) -> Self {
-        Cast {
-            zones: None,
+            place,
             lore: Lore::new(cap),
             agenda: Agenda::default(),
         }
@@ -61,37 +62,12 @@ impl<F: Copy + Eq, A: Copy, W: Copy> Cast<F, A, W> {
         self.len() == 0
     }
 
-    /// 加一个人，站在 `cell`（`None`：不在图上；没有站位的表只能是 `None`），返回他的行号。
-    pub fn push(&mut self, cell: Option<Cell>) -> Row {
+    /// 加一个人，返回他的行号。
+    pub fn push(&mut self) -> Row {
         let r = self.lore.push();
         assert_eq!(self.agenda.push(), r, "the cast's columns are out of step");
-        match &mut self.zones {
-            Some(z) => {
-                assert_eq!(z.push(), r, "the cast's columns are out of step");
-                z.put(r, cell);
-            }
-            None => assert!(cell.is_none(), "this cast has no map"),
-        }
+        self.place.push(r);
         r
-    }
-
-    pub fn at(&self, who: Row) -> Option<Cell> {
-        self.zones.as_ref().and_then(|z| z.at(who))
-    }
-
-    /// 把 `who` 挪到 `cell`（`None`：离开图）。没有站位的表只能是 `None`。
-    pub fn put(&mut self, who: Row, cell: Option<Cell>) {
-        match &mut self.zones {
-            Some(z) => z.put(who, cell),
-            None => assert!(cell.is_none(), "this cast has no map"),
-        }
-    }
-
-    /// 离 `cell` 不超过 `radius` 的人（没有站位的表没有人）。
-    pub fn near(&self, cell: Cell, radius: i32) -> Vec<Row> {
-        self.zones
-            .as_ref()
-            .map_or_else(Vec::new, |z| z.near(cell, radius))
     }
 
     pub fn knows(&self, who: Row, fact: F) -> bool {
@@ -106,9 +82,11 @@ pub trait Life {
     type Fact: Claim;
     type Act: Copy;
     type Target: Copy;
+    /// 站位那一列（没有图用 `()`）。
+    type Place: Stand;
 
-    fn cast(&self) -> &Cast<Self::Fact, Self::Act, Self::Target>;
-    fn cast_mut(&mut self) -> &mut Cast<Self::Fact, Self::Act, Self::Target>;
+    fn cast(&self) -> &Cast<Self::Fact, Self::Act, Self::Target, Self::Place>;
+    fn cast_mut(&mut self) -> &mut Cast<Self::Fact, Self::Act, Self::Target, Self::Place>;
 
     /// `from` 把 `fact` 说给 `to` 吗（有的事不往外说、有人听不见）。默认都说。
     fn tells(&self, _from: Row, _to: Row, _fact: Self::Fact) -> bool {
@@ -237,6 +215,7 @@ mod tests {
         type Fact = u8;
         type Act = char;
         type Target = u8;
+        type Place = ();
         fn cast(&self) -> &Cast<u8, char, u8> {
             &self.cast
         }
@@ -259,12 +238,11 @@ mod tests {
 
     #[test]
     fn seeing_telling_and_taking_up() {
-        let g = Grid { w: 4, h: 1 };
         let mut w = Two {
-            cast: Cast::new(g, 2, 8),
+            cast: Cast::new((), 8),
             log: vec![],
         };
-        let (a, b) = (w.cast.push(Some(0)), w.cast.push(Some(1)));
+        let (a, b) = (w.cast.push(), w.cast.push());
         assert!(see(&mut w, 1, a, 7));
         assert!(!see(&mut w, 2, a, 7));
         assert!(!rethink(&mut w, 2, b));

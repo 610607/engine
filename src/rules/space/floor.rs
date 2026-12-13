@@ -1,9 +1,9 @@
 //! 现成的方格图（空间的扩展件，可选）：把一张方格图接到 [`Graph`] 上，游戏只说每格能不能进、
 //! 进去花多少。四方向或八方向；八方向时斜着走要两边的直格都进得去（不切墙角），斜走和直走花
-//! 一样多（按切比雪夫量，和 [`Metric::Chebyshev`](crate::kernel::geom::Metric) 一致）。
+//! 一样多（按切比雪夫量，和 [`Metric::Chebyshev`](crate::rules::space::grid::Metric) 一致）。
 
 use super::Graph;
-use crate::kernel::geom::{Cell, Grid};
+use crate::rules::space::grid::{Cell, Grid};
 
 /// 走一步能去哪些格。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

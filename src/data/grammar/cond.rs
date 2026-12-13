@@ -5,10 +5,10 @@
 //! - 常量：`"always"`、`"never"`；
 //! - 组合：`{"all": [...]}`、`{"any": [...]}`、`{"not": {...}}`；
 //! - 读一个量和一个数比：`{"read": "<量>", "at_least": 4}`，量的名字是游戏登记的
-//!   （[`Vocab::Qty`]），参数（`of` 对谁读、`tag`、`tile`、`id`）看量要什么，比较是
+//!   （[`Vocab::Qty`]），参数（`of` 对谁读、`tag`、`at` 在哪）看量要什么，比较是
 //!   `at_least`、`at_most`、`below`、`above` 里的一个；读数是 `i64`；
 //! - 读一个量和**另一个量的几成**比（门①）：`{"read": "hp", "at_most": {"of": "hp_max", "x": "0.5"}}`。
-//!   另一个量用同样的参数（`of`、`tag`、`tile`、`id`）读，比的时候交叉相乘（[`Ratio::cmp_part`]），
+//!   另一个量用同样的参数（`of`、`tag`、`at`）读，比的时候交叉相乘（[`Ratio::cmp_part`]），
 //!   不做除法；
 //! - 某种事件发生过几次：`{"count": "<事件>", "at_least": 5}`，事件种类是游戏登记的
 //!   （[`Vocab::Kind`]），计数由规则层的事件总线（`rules::bus`）记；
@@ -18,7 +18,6 @@
 //! 都是游戏的。
 
 use super::Vocab;
-use crate::kernel::geom::Cell;
 use crate::kernel::ratio::Ratio;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::cmp::Ordering;
@@ -79,14 +78,13 @@ impl<V: Vocab> Rhs<V> {
     }
 }
 
-/// 读一个量和右边比。`tile` 是一个位置（下标；内容里怎么写由 [`Vocab::place`] 认）。
+/// 读一个量和右边比。`at` 是“在哪读”，写什么由游戏定（[`Vocab::At`]：一个格子、一张牌的位置、一个名字……）。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading<V: Vocab> {
     pub q: V::Qty,
     pub of: Option<V::Whom>,
     pub tag: Option<V::Tag>,
-    pub tile: Option<Cell>,
-    pub id: Option<String>,
+    pub at: Option<V::At>,
     pub cmp: Cmp,
     pub rhs: Rhs<V>,
 }
@@ -257,8 +255,7 @@ impl<V: Vocab> Condition<V> {
             q,
             of: None,
             tag: None,
-            tile: None,
-            id: None,
+            at: None,
             cmp: Cmp::AtLeast,
             rhs: Rhs::N(n),
         })
@@ -318,14 +315,8 @@ struct Raw<V: Vocab> {
     of: Option<V::Whom>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     tag: Option<V::Tag>,
-    #[serde(
-        default,
-        deserialize_with = "place_opt::<V, _>",
-        skip_serializing_if = "Option::is_none"
-    )]
-    tile: Option<Cell>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    id: Option<String>,
+    at: Option<V::At>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at_least: Option<RawRhs<V>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -334,10 +325,6 @@ struct Raw<V: Vocab> {
     below: Option<RawRhs<V>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     above: Option<RawRhs<V>>,
-}
-
-fn place_opt<'de, V: Vocab, D: Deserializer<'de>>(d: D) -> Result<Option<Cell>, D::Error> {
-    V::place(d).map(Some)
 }
 
 impl<V: Vocab> Raw<V> {
@@ -351,8 +338,7 @@ impl<V: Vocab> Raw<V> {
             not: None,
             of: None,
             tag: None,
-            tile: None,
-            id: None,
+            at: None,
             at_least: None,
             at_most: None,
             below: None,
@@ -382,11 +368,11 @@ impl<V: Vocab> Raw<V> {
         .filter_map(|(c, n)| Some((c, n?)))
         .collect();
         let compares = self.read.is_some() || self.count.is_some();
-        let params = self.of.is_some() || self.tag.is_some() || self.tile.is_some();
-        if !compares && (!cmps.is_empty() || params || self.id.is_some()) {
-            return Err("only read and count take of, tag, tile, id or a comparison".into());
+        let params = self.of.is_some() || self.tag.is_some() || self.at.is_some();
+        if !compares && (!cmps.is_empty() || params) {
+            return Err("only read and count take of, tag, at or a comparison".into());
         }
-        if self.count.is_some() && (params || self.id.is_some()) {
+        if self.count.is_some() && params {
             return Err("count takes only a comparison".into());
         }
         let mut cmps = cmps;
@@ -404,8 +390,7 @@ impl<V: Vocab> Raw<V> {
                 q,
                 of: self.of,
                 tag: self.tag,
-                tile: self.tile,
-                id: self.id,
+                at: self.at,
                 cmp,
                 rhs,
             })
@@ -469,8 +454,7 @@ impl<V: Vocab> Raw<V> {
                     read: Some(r.q),
                     of: r.of,
                     tag: r.tag,
-                    tile: r.tile,
-                    id: r.id.clone(),
+                    at: r.at.clone(),
                     ..Raw::empty()
                 },
             ),

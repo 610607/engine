@@ -69,6 +69,7 @@ impl Vocab for Duel {
     type Kind = Happened;
     type Whom = ();
     type Tag = Tag;
+    type At = ();
     type Filter = ();
     type Scope = ();
     const STACKS: Option<Qty> = None;

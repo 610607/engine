@@ -22,9 +22,8 @@ pub use event::{Event, Hears, Kind};
 pub use footprint::{Footprint, Overlap, Touches};
 pub use verb::{Verb, VerbSpec};
 
-use crate::kernel::geom::Cell;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::Serialize;
 use std::fmt::Debug;
 
 /// 一个游戏的词汇。实现它的通常是一个空结构体。
@@ -37,6 +36,8 @@ pub trait Vocab: Copy + Debug + PartialEq + 'static {
     type Whom: Copy + Eq + Debug + Serialize + DeserializeOwned;
     /// 标签（条件式的 `tag`、事件里“和哪个标签有关”）。没有标签的游戏可以用 `()`。
     type Tag: Copy + Eq + Debug + Serialize + DeserializeOwned;
+    /// 在哪读（条件式的 `at`）：一个格子、一张牌的位置、一个名字，游戏自己定。没有的用 `()`。
+    type At: Clone + Debug + PartialEq + Serialize + DeserializeOwned;
     /// “眼前这件事”（条件式的 `event`）怎么写。没有的游戏可以用 `()`。
     type Filter: Clone + Debug + PartialEq + Serialize + DeserializeOwned;
     /// 在哪里读（写法的检查按它分：比如战斗里和地图上）。
@@ -44,11 +45,6 @@ pub trait Vocab: Copy + Debug + PartialEq + 'static {
 
     /// 说到一个标签的事件，数的是哪个量（标签层数）；没有就 None。
     const STACKS: Option<Self::Qty>;
-
-    /// 条件式的 `tile` 怎么写：默认是下标，游戏可以认自己的写法（这个游戏还认格子的标签）。
-    fn place<'de, D: Deserializer<'de>>(d: D) -> Result<Cell, D::Error> {
-        Cell::deserialize(d)
-    }
 
     /// 一个 `read` 的写法问题：量在这里读不读得到、参数缺了多了、`of` 写错。
     fn read_problems(r: &Reading<Self>, scope: Self::Scope, errs: &mut Vec<String>);

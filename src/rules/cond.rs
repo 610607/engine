@@ -12,7 +12,7 @@ use crate::rules::bus::Counts;
 pub trait World<V: Vocab> {
     /// 读一个量（`None`：读不到，比如读一群人而一个人也没有）。
     fn read(&self, r: &Reading<V>) -> Option<i64>;
-    /// 用 `r` 的参数（`of`、`tag`、`tile`、`id`）读另一个量 `q`：比较的右边是“另一个量的几成”时用。
+    /// 用 `r` 的参数（`of`、`tag`、`at`）读另一个量 `q`：比较的右边是“另一个量的几成”时用。
     /// 默认抄一份 `r` 换掉量再读；热的地方游戏可以自己写，省掉这一份。
     fn read_as(&self, r: &Reading<V>, q: V::Qty) -> Option<i64> {
         self.read(&Reading { q, ..r.clone() })
