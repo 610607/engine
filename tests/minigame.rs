@@ -22,6 +22,7 @@ use engine::data::grammar::{
     Condition, Counted, Event, Footprint, Hears, Kind, Overlap, Reading, Touches, Verb, VerbSpec,
     Vocab,
 };
+use engine::kernel::big::Big;
 use engine::kernel::clock::{self, Timeline};
 use engine::kernel::entity::{Container, ContainerId, Entity, EntityId, Place, Shape, Store};
 use engine::kernel::rng::Rng;
@@ -324,6 +325,8 @@ struct FarmState {
     revision: u64,
     rng: Rng,
     stock: Vec<i64>,
+    /// 一共进过多少（只加不减，挂机游戏的“累计收入”）：用大数（`kernel::big`），涨过定点上限也不坏。
+    earned: Big,
     done: Counts<Happened>,
     things: Store<Crop>,
     next_id: u32,
@@ -376,6 +379,7 @@ impl FarmState {
             revision: 0,
             rng: Rng::new(seed),
             stock: content().start.clone(),
+            earned: Big::ZERO,
             done: Counts::new(),
             things,
             next_id: 1,
@@ -528,6 +532,9 @@ fn add(s: &mut FarmState, _: EntityId, o: &Step) {
     if let Step::Add { res: r, n } = o {
         let n = amount::value(n, s);
         s.stock[res(r)] += n;
+        if n > 0 {
+            s.earned += Big::from_i64(n);
+        }
     }
 }
 
@@ -752,6 +759,13 @@ fn jumping_ahead_equals_stepping_and_saves_round_trip() {
     clock::advance(&mut jump, 7200);
     assert_eq!(save::encode(&back), save::encode(&jump));
     assert_eq!(save::info(&a).unwrap().saved_at, 3600);
+    // 累计收入是大数：和逐项加起来的整数一样，存档里写成字符串，涨过定点上限也照常往返。
+    assert!(back.earned >= Big::from_i64(stock(&back, "coin")));
+    let mut rich: FarmState = save::decode(&a).unwrap();
+    rich.earned = Big::from_i64(9_200_000_000_000_000) * Big::from_i64(1_000_000);
+    let rich2: FarmState = save::decode(&save::encode(&rich)).unwrap();
+    assert_eq!(rich2.earned, rich.earned);
+    assert_eq!(rich2.earned.to_sci(2), "9.2e21");
     // 版本不对的存档不读（报错的文字是本地化层给的）。
     let old = a.replace("\"version\":1", "\"version\":0");
     assert!(save::decode::<FarmState>(&old).is_err());
