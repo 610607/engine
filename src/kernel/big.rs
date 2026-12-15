@@ -284,20 +284,30 @@ impl fmt::Display for Big {
 }
 
 impl Big {
-    /// 读 `"<整数>"`、`"<整数>e<指数>"`（指数可带正负号）。
+    /// 读 `"<整数>"`、`"<整数>e<指数>"`、`"<小数>e<指数>"`（如 `"9.3e14"`、`"-1.5"`，指数可带正负号）。
+    /// 小数点按字符处理，不经过浮点。
     pub fn parse(s: &str) -> Option<Big> {
         let s = s.trim();
-        let (m, e) = match s.find(['e', 'E']) {
+        let (m, mut e) = match s.find(['e', 'E']) {
             Some(i) => (&s[..i], s[i + 1..].parse::<i64>().ok()?),
             None => (s, 0),
         };
         let neg = m.starts_with('-');
-        let ds = m.trim_start_matches(['-', '+']).trim_start_matches('0');
-        if ds.is_empty() {
-            return m.chars().any(|c| c == '0').then_some(Big::ZERO);
-        }
-        if !ds.bytes().all(|b| b.is_ascii_digit()) {
+        let body = m.trim_start_matches(['-', '+']);
+        let (int, frac) = match body.split_once('.') {
+            Some((a, b)) => (a, b),
+            None => (body, ""),
+        };
+        if (int.is_empty() && frac.is_empty())
+            || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+        {
             return None;
+        }
+        e -= frac.len() as i64;
+        let all = format!("{int}{frac}");
+        let ds = all.trim_start_matches('0');
+        if ds.is_empty() {
+            return Some(Big::ZERO);
         }
         // 只取前 19 位，其余的位数并进指数（第 20 位起只影响舍入，按截断处理前先看第 20 位）
         let take = ds.len().min(19);
@@ -437,6 +447,12 @@ mod tests {
             Big::from_i64(42)
         );
         assert_eq!(serde_json::to_string(&Big::from_i64(42)).unwrap(), "\"42\"");
-        assert!(serde_json::from_str::<Big>("\"1.5\"").is_err());
+        assert!(serde_json::from_str::<Big>("\"1.x\"").is_err());
+        assert_eq!(
+            Big::parse("9.3e14"),
+            Some(Big::from_i64(930_000_000_000_000))
+        );
+        assert_eq!(Big::parse("-1.5"), Some(Big::from_scaled(-15, 1)));
+        assert_eq!(Big::parse("0.000"), Some(Big::ZERO));
     }
 }
