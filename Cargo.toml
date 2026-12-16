@@ -1,6 +1,6 @@
 [package]
 name = "engine"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2021"
 description = "不认识任何一个游戏的引擎：本地化、引擎层、句式的格式、规则层。"
 publish = false
