@@ -31,6 +31,8 @@
 //!
 //! 一行办到一半时，它自己加出来的层数还会不会在同一个载体上再引出这一行，也由表说
 //! （[`Table::no_repeat`]）：不许时，免耗留下的材料不会被同一行紧跟着再用一次，留给后面的行。
+//! 只拦这一行自己的层数变化一路引出来的；游戏在效果里另外叫的 [`gain`]（别的东西对这件事的反应）
+//! 是新的来源，照常查表。
 //!
 //! 没有随机，只按表的先后和调用的先后：同样的输入永远是同样的结果。
 
@@ -94,7 +96,7 @@ pub struct Table {
     by_tag: Vec<(u32, Vec<u32>)>,
     /// 保底和乘加出来的层数也查表（见模块说明）。
     pub recheck: bool,
-    /// 一行办到一半时，不在同一个载体上再办这一行。
+    /// 一行办到一半时，它的层数变化引出来的增加不在同一个载体上再办这一行。
     pub no_repeat: bool,
 }
 
@@ -150,6 +152,8 @@ pub struct Nest<W> {
     depth: u32,
     /// 办到一半的（载体、行）。
     busy: Vec<(W, u32)>,
+    /// 从外面进来的那次 [`gain`] 之前已经有几行在办：只有这之后的才算“自己引出来的”。
+    base: usize,
 }
 
 impl<W> Default for Nest<W> {
@@ -157,6 +161,7 @@ impl<W> Default for Nest<W> {
         Nest {
             depth: 0,
             busy: Vec::new(),
+            base: 0,
         }
     }
 }
@@ -247,6 +252,16 @@ pub fn gain<H: Host>(
     n: i32,
     note: Option<H::Note>,
 ) -> i32 {
+    // 从外面进来的是新的来源：之前办到一半的行不拦它。
+    let base = h.nest().base;
+    h.nest().base = h.nest().busy.len();
+    let got = add(h, t, who, tag, n, note);
+    h.nest().base = base;
+    got
+}
+
+/// 加层数，不换来源（行里的 `add` 走这里）。
+fn add<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, n: i32, note: Option<H::Note>) -> i32 {
     if n <= 0 || !h.alive(who) {
         return 0;
     }
@@ -301,7 +316,8 @@ fn check<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, was: i32) {
             continue;
         }
         if t.no_repeat {
-            if h.nest().busy.contains(&(who, ri)) {
+            let base = h.nest().base;
+            if h.nest().busy[base..].contains(&(who, ri)) {
                 continue;
             }
             h.nest().busy.push((who, ri));
@@ -349,7 +365,7 @@ fn fire<H: Host>(h: &mut H, t: &Table, who: H::Who, ri: u32) {
     }
     h.after(who, ri, done, &mut carry);
     for &(tag, n) in &r.add {
-        gain(h, t, who, tag, n, None);
+        add(h, t, who, tag, n, None);
     }
     h.fired(who, ri, done, Some(carry));
 }
@@ -385,6 +401,8 @@ mod tests {
         cut: u32,
         free_once: Vec<u32>,
         log: Vec<String>,
+        /// 第一次有行办完时，游戏另外再投的料（别的东西对这件事的反应）。
+        echo: Option<(&'static Table, u32, i32)>,
     }
 
     impl Host for Pot {
@@ -426,6 +444,9 @@ mod tests {
         fn fired(&mut self, _: usize, row: u32, done: Done, carry: Option<i32>) {
             self.log
                 .push(format!("fired {row} {:?} {:?}", done.eaten, carry));
+            if let Some((t, tag, n)) = self.echo.take() {
+                gain(self, t, 0, tag, n, None);
+            }
         }
     }
 
@@ -544,6 +565,22 @@ mod tests {
         gain(&mut p, &t, 0, B, 1, None);
         assert_eq!((p.bags[0].n(A), p.bags[0].n(B)), (0, 9));
         assert!(p.nest.busy.is_empty());
+    }
+
+    /// 游戏在效果里另外投的料是新的来源，不拦。
+    #[test]
+    fn no_repeat_lets_a_fresh_source_through() {
+        let mut t = Table::new(vec![ignite()]);
+        t.no_repeat = true;
+        let t: &'static Table = Box::leak(Box::new(t));
+        let mut p = pot(3);
+        p.echo = Some((t, A, 1));
+        gain(&mut p, t, 0, B, 1, None);
+        gain(&mut p, t, 0, A, 1, None);
+        let fired = p.log.iter().filter(|l| l.starts_with("fired")).count();
+        assert_eq!(fired, 2, "另外投的甲又碰上乙");
+        assert_eq!((p.bags[0].n(A), p.bags[0].n(B)), (0, 7));
+        assert_eq!((p.nest.base, p.nest.busy.len()), (0, 0));
     }
 
     /// 期间有效的行在从不成立到成立时报一次，断了再成立再报，不改层数。
