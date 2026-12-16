@@ -8,8 +8,8 @@
 //! 一张表（[`Table`]）是按先后排的行（[`Row`]）：
 //!
 //! - 条件：两个标签各到几层；
-//! - [`When::Gain`]：碰到时立刻发生一次；[`When::While`]：两个都在期间有效，这里只在挂上的那一下
-//!   报一次（期间的效果由游戏按 [`Row::met`] 每拍自己读）；
+//! - [`When::Gain`]：碰到时立刻发生一次；[`When::While`]：两个都在期间有效，这里只在从不成立到
+//!   成立的那一下报一次（期间的效果由游戏按 [`Row::met`] 每拍自己读；断了再成立会再报）；
 //! - 层数变化，固定按这个先后办：消耗全部（`eat`）→ 保底（`floor`）→ 减（`sub`）→ 乘（`mul`）→
 //!   加（`add`）。
 //!
@@ -29,6 +29,9 @@
 //! 保底和乘直接改层数。它们加出来的层数查不查表由表说（[`Table::recheck`]）：不查时只有 [`gain`]
 //! 和行里的 `add` 引出反应；查时所有实际增加都走同一条路。
 //!
+//! 一行办到一半时，它自己加出来的层数还会不会在同一个载体上再引出这一行，也由表说
+//! （[`Table::no_repeat`]）：不许时，免耗留下的材料不会被同一行紧跟着再用一次，留给后面的行。
+//!
 //! 没有随机，只按表的先后和调用的先后：同样的输入永远是同样的结果。
 
 use super::ratio::Ratio;
@@ -39,7 +42,7 @@ use super::tags::{Bag, TagRules};
 pub enum When {
     /// 碰到时立刻发生：有一边实际增加、两边都到了门槛。
     Gain,
-    /// 两个都在期间有效：只在增加的那个标签从没有到有、两边都到了门槛时报一次，不改层数。
+    /// 两个都在期间有效：这次增加让这一行从不成立变成成立时报一次，不改层数。
     While,
 }
 
@@ -91,6 +94,8 @@ pub struct Table {
     by_tag: Vec<(u32, Vec<u32>)>,
     /// 保底和乘加出来的层数也查表（见模块说明）。
     pub recheck: bool,
+    /// 一行办到一半时，不在同一个载体上再办这一行。
+    pub no_repeat: bool,
 }
 
 impl Table {
@@ -114,6 +119,7 @@ impl Table {
             rows,
             by_tag,
             recheck: false,
+            no_repeat: false,
         }
     }
 
@@ -139,12 +145,23 @@ impl Table {
 }
 
 /// 查表嵌套到第几层了（放在局面里，[`Host::nest`] 交出来）。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Nest {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Nest<W> {
     depth: u32,
+    /// 办到一半的（载体、行）。
+    busy: Vec<(W, u32)>,
 }
 
-impl Nest {
+impl<W> Default for Nest<W> {
+    fn default() -> Self {
+        Nest {
+            depth: 0,
+            busy: Vec::new(),
+        }
+    }
+}
+
+impl<W> Nest<W> {
     /// 正在第几层（0：没在查）。
     pub fn depth(&self) -> u32 {
         self.depth
@@ -165,14 +182,14 @@ pub struct Done {
 /// 带着标签池的局面：载体在哪、上限多少、效果怎么办，由游戏说。
 pub trait Host {
     /// 载体（单位、格子、整层的编号……，可以连同游戏要的场合一起带着）。
-    type Who: Copy;
+    type Who: Copy + PartialEq;
     /// 附在一次获得上的东西（施加时的强度、来源……）；行里加的层数没有。
     type Note;
     /// 一行的前半（[`Host::before`]）带给后半的东西。
     type Carry;
 
     /// 局面里的嵌套计数。
-    fn nest(&mut self) -> &mut Nest;
+    fn nest(&mut self) -> &mut Nest<Self::Who>;
     /// 连锁上限：查表最多嵌套几层。
     fn nest_cap(&self) -> u32;
     /// 超过上限，有一次增加没查表。
@@ -208,8 +225,8 @@ pub trait Host {
     }
     /// 层数变化之前的效果：按消耗前的层数算的都在这里办（伤害）。
     fn before(&mut self, who: Self::Who, row: u32) -> Self::Carry;
-    /// 消耗、保底、减、乘之后，加层之前的效果。
-    fn after(&mut self, _who: Self::Who, _row: u32, _carry: &mut Self::Carry) {}
+    /// 消耗、保底、减、乘之后，加层之前的效果。`done` 里是这一次实际消耗了什么。
+    fn after(&mut self, _who: Self::Who, _row: u32, _done: Done, _carry: &mut Self::Carry) {}
     /// 这一行办完了（记账、发事件）。[`When::While`] 的行只到这里，`carry` 是 None。
     fn fired(&mut self, who: Self::Who, row: u32, done: Done, carry: Option<Self::Carry>);
 }
@@ -256,13 +273,13 @@ fn grown<H: Host>(
     note: Option<H::Note>,
 ) {
     h.grew(who, tag, was, now, note);
-    check(h, t, who, tag, was == 0);
+    check(h, t, who, tag, was);
     if h.alive(who) {
         h.applied(who, tag, was, now);
     }
 }
 
-fn check<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, fresh: bool) {
+fn check<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, was: i32) {
     if h.nest().depth >= h.nest_cap() {
         h.cut();
         return;
@@ -276,10 +293,23 @@ fn check<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, fresh: bool) {
         if !h.bag(who).is_some_and(|b| r.met(b)) {
             continue;
         }
-        if r.when == When::While && !fresh {
+        // 期间有效的行：增加之前已经成立的不再报（另一边没变，只看这个标签原来够不够）。
+        if r.when == When::While
+            && (r.a.0 != tag || was >= r.a.1.max(1))
+            && (r.b.0 != tag || was >= r.b.1.max(1))
+        {
             continue;
         }
-        fire(h, t, who, ri);
+        if t.no_repeat {
+            if h.nest().busy.contains(&(who, ri)) {
+                continue;
+            }
+            h.nest().busy.push((who, ri));
+            fire(h, t, who, ri);
+            h.nest().busy.pop();
+        } else {
+            fire(h, t, who, ri);
+        }
     }
     h.nest().depth -= 1;
 }
@@ -317,7 +347,7 @@ fn fire<H: Host>(h: &mut H, t: &Table, who: H::Who, ri: u32) {
             k.of_round(was as i64).clamp(0, cap as i64) as i32
         });
     }
-    h.after(who, ri, &mut carry);
+    h.after(who, ri, done, &mut carry);
     for &(tag, n) in &r.add {
         gain(h, t, who, tag, n, None);
     }
@@ -350,7 +380,7 @@ mod tests {
     #[derive(Default)]
     struct Pot {
         bags: Vec<Bag>,
-        nest: Nest,
+        nest: Nest<usize>,
         cap: u32,
         cut: u32,
         free_once: Vec<u32>,
@@ -361,7 +391,7 @@ mod tests {
         type Who = usize;
         type Note = &'static str;
         type Carry = i32;
-        fn nest(&mut self) -> &mut Nest {
+        fn nest(&mut self) -> &mut Nest<usize> {
             &mut self.nest
         }
         fn nest_cap(&self) -> u32 {
@@ -495,21 +525,45 @@ mod tests {
         assert_eq!(run(true), 0);
     }
 
-    /// 期间有效的行只在挂上的那一下报，不改层数。
+    /// 不许重复时，免耗留下的材料不被同一行再用，留给后面的行。
     #[test]
-    fn a_while_row_reports_once_when_the_tag_is_new() {
+    fn no_repeat_leaves_the_spared_material_for_later_rows() {
+        let second = Row {
+            eat: Some(A),
+            mul: vec![(C, Ratio(20_000))],
+            ..Row::new((A, 1), (C, 1), When::Gain)
+        };
+        let mut t = Table::new(vec![ignite(), second]);
+        t.no_repeat = true;
+        let mut p = pot(99);
+        gain(&mut p, &t, 0, B, 2, None);
+        gain(&mut p, &t, 0, C, 3, None);
+        gain(&mut p, &t, 0, A, 1, None);
+        assert_eq!((p.bags[0].n(A), p.bags[0].n(B), p.bags[0].n(C)), (1, 5, 6));
+        // 下一次增加照常能再办这一行。
+        gain(&mut p, &t, 0, B, 1, None);
+        assert_eq!((p.bags[0].n(A), p.bags[0].n(B)), (0, 9));
+        assert!(p.nest.busy.is_empty());
+    }
+
+    /// 期间有效的行在从不成立到成立时报一次，断了再成立再报，不改层数。
+    #[test]
+    fn a_while_row_reports_each_time_it_starts_to_hold() {
         let t = Table::new(vec![Row::new((A, 1), (B, 2), When::While)]);
+        let fired = |p: &Pot| p.log.iter().filter(|l| l.starts_with("fired")).count();
         let mut p = pot(3);
         gain(&mut p, &t, 0, A, 1, None);
         gain(&mut p, &t, 0, B, 1, None);
+        assert_eq!(fired(&p), 0, "乙不到两层");
         gain(&mut p, &t, 0, B, 1, None);
-        assert!(
-            p.log.iter().all(|l| !l.starts_with("fired")),
-            "乙不是新挂上的"
-        );
-        p.bags[0].drain(A);
-        gain(&mut p, &t, 0, A, 1, None);
+        assert_eq!(fired(&p), 1, "乙到两层，成立了");
         assert_eq!(p.log.last().unwrap(), "fired 0 None None");
+        gain(&mut p, &t, 0, B, 1, None);
+        gain(&mut p, &t, 0, A, 1, None);
+        assert_eq!(fired(&p), 1, "已经成立，再加不报");
+        p.bags[0].take(B, 2);
+        gain(&mut p, &t, 0, B, 1, None);
+        assert_eq!(fired(&p), 2, "断了再成立");
         assert!(t.row(0).met(&p.bags[0]));
         assert_eq!(t.met(&p.bags[0]).collect::<Vec<_>>(), [0]);
     }

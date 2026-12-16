@@ -23,7 +23,7 @@ struct Kitchen {
     pots: Vec<Bag>,
     /// 盖了盖的锅不收料。
     lidded: Vec<bool>,
-    nest: Nest,
+    nest: Nest<usize>,
     smoke: i64,
     /// 学徒的手艺：每口锅每种变化头一回不耗料。
     deft: bool,
@@ -36,7 +36,7 @@ impl Host for Kitchen {
     type Who = usize;
     type Note = ();
     type Carry = i64;
-    fn nest(&mut self) -> &mut Nest {
+    fn nest(&mut self) -> &mut Nest<usize> {
         &mut self.nest
     }
     fn nest_cap(&self) -> u32 {
@@ -60,7 +60,7 @@ impl Host for Kitchen {
     fn before(&mut self, pot: usize, _: u32) -> i64 {
         self.pots[pot].iter().map(|(_, n)| n as i64).sum()
     }
-    fn after(&mut self, _: usize, _: u32, puff: &mut i64) {
+    fn after(&mut self, _: usize, _: u32, _: Done, puff: &mut i64) {
         self.smoke += *puff;
     }
     fn fired(&mut self, pot: usize, row: u32, done: Done, _: Option<i64>) {
@@ -167,6 +167,7 @@ fn random_table(rng: &mut Rng) -> Table {
         .collect();
     let mut t = Table::new(rows);
     t.recheck = rng.below(2) == 0;
+    t.no_repeat = rng.below(2) == 0;
     t
 }
 
