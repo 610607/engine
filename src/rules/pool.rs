@@ -34,6 +34,9 @@
 //! 只拦这一行自己的层数变化一路引出来的；游戏在效果里另外叫的 [`gain`]（别的东西对这件事的反应）
 //! 是新的来源，照常查表。
 //!
+//! 每一次层数变化都报给游戏（[`Host::moved`]，带着是怎么变的：[`How`]），战报和回放从这里记。
+//! 表以外的减少（消退、治好了）走 [`take`]，同样报。
+//!
 //! 没有随机，只按表的先后和调用的先后：同样的输入永远是同样的结果。
 
 use super::ratio::Ratio;
@@ -173,6 +176,25 @@ impl<W> Nest<W> {
     }
 }
 
+/// 一次层数变化是怎么来的。带着的数是表里的行号。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum How {
+    /// 从外面进来的 [`gain`]。
+    Gain,
+    /// 从外面进来的 [`take`]。
+    Take,
+    /// 行里加的。
+    Add(u32),
+    /// 行消耗的。
+    Eat(u32),
+    /// 行的保底补的。
+    Floor(u32),
+    /// 行减的。
+    Sub(u32),
+    /// 行乘出来的。
+    Mul(u32),
+}
+
 /// 一行办下来，层数上实际发生了什么。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Done {
@@ -207,6 +229,8 @@ pub trait Host {
     /// 层数上限（至少 1）。
     fn cap(&self, tag: u32) -> i32;
 
+    /// 层数变了：从 `was` 到 `now`（不相等）。每一次变化报一次，在别的回调之前。
+    fn moved(&mut self, _who: Self::Who, _tag: u32, _was: i32, _now: i32, _how: How) {}
     /// 真的多了（查表之前）。`note` 是 [`gain`] 带进来的，行里加的是 None。
     fn grew(
         &mut self,
@@ -255,13 +279,37 @@ pub fn gain<H: Host>(
     // 从外面进来的是新的来源：之前办到一半的行不拦它。
     let base = h.nest().base;
     h.nest().base = h.nest().busy.len();
-    let got = add(h, t, who, tag, n, note);
+    let got = add(h, t, who, tag, n, note, How::Gain);
     h.nest().base = base;
     got
 }
 
+/// 从 `who` 身上拿走至多 `n` 层 `tag`（消退、治好了这类表以外的减少）。返回实际拿走几层。
+/// 减少不引出反应。
+pub fn take<H: Host>(h: &mut H, who: H::Who, tag: u32, n: i32) -> i32 {
+    lose(h, who, tag, n, How::Take)
+}
+
+fn lose<H: Host>(h: &mut H, who: H::Who, tag: u32, n: i32, how: How) -> i32 {
+    let Some(bag) = h.bag(who) else { return 0 };
+    let was = bag.n(tag);
+    let got = bag.take(tag, n);
+    if got > 0 {
+        h.moved(who, tag, was, was - got, how);
+    }
+    got
+}
+
 /// 加层数，不换来源（行里的 `add` 走这里）。
-fn add<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, n: i32, note: Option<H::Note>) -> i32 {
+fn add<H: Host>(
+    h: &mut H,
+    t: &Table,
+    who: H::Who,
+    tag: u32,
+    n: i32,
+    note: Option<H::Note>,
+    how: How,
+) -> i32 {
     if n <= 0 || !h.alive(who) {
         return 0;
     }
@@ -273,6 +321,7 @@ fn add<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, n: i32, note: Optio
         return 0;
     }
     bag.set(&Cap(cap), tag, now);
+    h.moved(who, tag, was, now, how);
     grown(h, t, who, tag, was, now, note);
     now - was
 }
@@ -344,34 +393,35 @@ fn fire<H: Host>(h: &mut H, t: &Table, who: H::Who, ri: u32) {
     if let (Some(e), false) = (r.eat, done.free) {
         if h.spare(who, ri, e) {
             done.spared = true;
-        } else if let Some(n) = h.bag(who).map(|b| b.drain(e)).filter(|&n| n > 0) {
-            done.eaten = Some((e, n));
+        } else {
+            let n = lose(h, who, e, i32::MAX, How::Eat(ri));
+            if n > 0 {
+                done.eaten = Some((e, n));
+            }
         }
     }
     for &(tag, n) in &r.floor {
         let cap = h.cap(tag).max(1);
-        raise(h, t, who, tag, |was| was.max(n.min(cap)));
+        raise(h, t, who, tag, How::Floor(ri), |was| was.max(n.min(cap)));
     }
     for &(tag, n) in &r.sub {
-        if let Some(b) = h.bag(who) {
-            b.take(tag, n);
-        }
+        lose(h, who, tag, n, How::Sub(ri));
     }
     for &(tag, k) in &r.mul {
         let cap = h.cap(tag).max(1);
-        raise(h, t, who, tag, |was| {
+        raise(h, t, who, tag, How::Mul(ri), |was| {
             k.of_round(was as i64).clamp(0, cap as i64) as i32
         });
     }
     h.after(who, ri, done, &mut carry);
     for &(tag, n) in &r.add {
-        add(h, t, who, tag, n, None);
+        add(h, t, who, tag, n, None, How::Add(ri));
     }
     h.fired(who, ri, done, Some(carry));
 }
 
 /// 直接改层数（保底、乘）。表说要查时，多出来的走 [`grown`]。
-fn raise<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, to: impl Fn(i32) -> i32) {
+fn raise<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, how: How, to: impl Fn(i32) -> i32) {
     let cap = h.cap(tag).max(1);
     let Some(bag) = h.bag(who) else { return };
     let was = bag.n(tag);
@@ -380,6 +430,7 @@ fn raise<H: Host>(h: &mut H, t: &Table, who: H::Who, tag: u32, to: impl Fn(i32) 
         return;
     }
     bag.set(&Cap(cap), tag, now);
+    h.moved(who, tag, was, now, how);
     if t.recheck && now > was {
         grown(h, t, who, tag, was, now, None);
     }
@@ -403,6 +454,7 @@ mod tests {
         log: Vec<String>,
         /// 第一次有行办完时，游戏另外再投的料（别的东西对这件事的反应）。
         echo: Option<(&'static Table, u32, i32)>,
+        moves: Vec<(u32, i32, i32, How)>,
     }
 
     impl Host for Pot {
@@ -426,6 +478,9 @@ mod tests {
         }
         fn cap(&self, _: u32) -> i32 {
             10
+        }
+        fn moved(&mut self, _: usize, tag: u32, was: i32, now: i32, how: How) {
+            self.moves.push((tag, was, now, how));
         }
         fn grew(&mut self, _: usize, tag: u32, was: i32, now: i32, note: Option<&'static str>) {
             self.log
@@ -565,6 +620,42 @@ mod tests {
         gain(&mut p, &t, 0, B, 1, None);
         assert_eq!((p.bags[0].n(A), p.bags[0].n(B)), (0, 9));
         assert!(p.nest.busy.is_empty());
+    }
+
+    /// 每一次层数变化报一次，带着怎么变的；把它们依次套在空袋子上，得到的就是最后的袋子。
+    #[test]
+    fn every_change_is_reported_with_its_cause() {
+        let quench = Row {
+            eat: Some(B),
+            floor: vec![(C, 2)],
+            sub: vec![(A, 1)],
+            mul: vec![(C, Ratio(20_000))],
+            ..Row::new((A, 2), (B, 1), When::Gain)
+        };
+        let t = Table::new(vec![quench]);
+        let mut p = pot(3);
+        gain(&mut p, &t, 0, A, 3, None);
+        gain(&mut p, &t, 0, B, 1, None);
+        assert_eq!(take(&mut p, 0, A, 5), 2);
+        assert_eq!(take(&mut p, 0, A, 1), 0);
+        assert_eq!(
+            p.moves,
+            [
+                (A, 0, 3, How::Gain),
+                (B, 0, 1, How::Gain),
+                (B, 1, 0, How::Eat(0)),
+                (C, 0, 2, How::Floor(0)),
+                (A, 3, 2, How::Sub(0)),
+                (C, 2, 4, How::Mul(0)),
+                (A, 2, 0, How::Take),
+            ]
+        );
+        let mut replay = Bag::new();
+        for &(tag, was, now, _) in &p.moves {
+            assert_eq!(replay.n(tag), was);
+            replay.set(&Cap(10), tag, now);
+        }
+        assert_eq!(replay, p.bags[0]);
     }
 
     /// 游戏在效果里另外投的料是新的来源，不拦。

@@ -5,10 +5,10 @@
 //! 游戏自己的效果只有一样：起变化时冒的烟（按消耗前的层数算）。
 //!
 //! 另有性质测试：随便一张表、随便一串投料，层数总在 0 到上限之间，嵌套归零，同样的输入两遍
-//! 结果逐条相同；查不查保底和乘只影响它们引出的行。
+//! 结果逐条相同；照着报上来的每一次层数变化另记一本账，和袋子永远一样。
 
 use engine::kernel::rng::Rng;
-use engine::rules::pool::{self, Done, Host, Nest, Row, Table, When};
+use engine::rules::pool::{self, Done, Host, How, Nest, Row, Table, When};
 use engine::rules::ratio::Ratio;
 use engine::rules::tags::Bag;
 use engine::rules::uses::Uses;
@@ -30,6 +30,8 @@ struct Kitchen {
     firsts: Uses<(usize, u32)>,
     cut: u32,
     log: Vec<(usize, u32, Done)>,
+    /// 每口锅照着报上来的变化另记的一本账。
+    ledger: Vec<Bag>,
 }
 
 impl Host for Kitchen {
@@ -44,6 +46,14 @@ impl Host for Kitchen {
     }
     fn cut(&mut self) {
         self.cut += 1;
+    }
+    fn moved(&mut self, pot: usize, tag: u32, was: i32, now: i32, _: How) {
+        assert_eq!(self.ledger[pot].n(tag), was);
+        assert_ne!(was, now);
+        self.ledger[pot].drain(tag);
+        if now > 0 {
+            self.ledger[pot].add(&Loose, tag, now);
+        }
     }
     fn alive(&self, pot: usize) -> bool {
         !self.lidded[pot]
@@ -68,6 +78,13 @@ impl Host for Kitchen {
     }
 }
 
+struct Loose;
+impl engine::rules::tags::TagRules for Loose {
+    fn cap(&self, _: u32) -> i32 {
+        CAP
+    }
+}
+
 fn kitchen(pots: usize, deft: bool) -> Kitchen {
     Kitchen {
         pots: vec![Bag::new(); pots],
@@ -78,6 +95,7 @@ fn kitchen(pots: usize, deft: bool) -> Kitchen {
         firsts: Uses::default(),
         cut: 0,
         log: Vec::new(),
+        ledger: vec![Bag::new(); pots],
     }
 }
 
@@ -183,8 +201,13 @@ fn any_table_stays_in_bounds_and_replays_the_same() {
             let mut k = kitchen(3, seed % 2 == 0);
             for &(pot, tag, n) in &throws {
                 let before = k.pots[pot].n(tag);
-                let got = pool::gain(&mut k, &t, pot, tag, n, None);
-                assert!(got >= 0 && got <= n.max(0) && before + got <= CAP);
+                let got = if n == 5 {
+                    -pool::take(&mut k, pot, tag, 2)
+                } else {
+                    pool::gain(&mut k, &t, pot, tag, n, None)
+                };
+                assert!(got <= n.max(0) && before + got <= CAP && before + got >= 0);
+                assert_eq!(k.ledger, k.pots, "报上来的变化和袋子对不上");
                 assert_eq!(k.nest.depth(), 0);
                 for b in &k.pots {
                     assert!(b.iter().all(|(_, n)| (1..=CAP).contains(&n)));
