@@ -11,6 +11,7 @@ pub mod cols;
 #[cfg(feature = "store")]
 pub mod entity;
 pub mod hash;
+pub mod machine;
 pub mod ratio;
 pub mod rng;
 #[cfg(feature = "store")]
